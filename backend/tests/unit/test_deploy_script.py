@@ -685,6 +685,36 @@ def test_manual_rollback_reports_failed_replica_cleanup(host: Host) -> None:
     assert not (state / "lock").exists()
 
 
+def test_failed_rollback_reports_failed_stopped_replica_restoration(
+    host: Host,
+) -> None:
+    _con_previous(host, actual="v2", previa="v1")
+    (host.fake / "backend_ids").write_text(
+        "old1\nold2\nstale1-v3\n", encoding="utf-8", newline="\n"
+    )
+    (host.fake / "stopped_backend_ids").write_text(
+        "stale1-v3\n", encoding="utf-8", newline="\n"
+    )
+    state = host.repo / ".deploy"
+    before = {name: (state / name).read_bytes() for name in ("current", "previous")}
+
+    result = host.correr(
+        "deploy.sh",
+        "rollback",
+        FAKE_UP_BACKEND_EXIT="1",
+        FAKE_STOP_FAIL_ON="v1",
+        **_BASE_DEPLOY,
+    )
+
+    assert result.returncode == 2, result.stderr
+    alerts = _alerts(result.stderr)
+    assert len(alerts) == 1, alerts
+    assert "replicas detenidas" in alerts[0] and "docker stop" in alerts[0]
+    assert "puede haber servicios de distintas versiones" in alerts[0]
+    assert {name: (state / name).read_bytes() for name in before} == before
+    assert not (state / "lock").exists()
+
+
 @pytest.mark.parametrize(
     "fail_on", ["", "v1", "v2"], ids=["restored", "rollback", "deploy"]
 )
