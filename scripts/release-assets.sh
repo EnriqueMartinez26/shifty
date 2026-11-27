@@ -600,6 +600,16 @@ cmd_gc() {
     verify_manifest "$STORE" "$release" "" "$manifest" ""
     printf '%s\t%s\n' "$MANIFEST_TIMESTAMP" "$release" >>"$inventory"
   done
+
+  # Validate the complete asset tree before pruning any release state.
+  local extra extra_rel staged
+  extra="$(find -P "$STORE/assets" -mindepth 1 ! -type d ! -type f -print -quit)"
+  [[ -z "$extra" ]] || die "GC: asset no regular o symlink rechazado: ${extra#"$STORE/assets"/}"
+  while IFS= read -r -d '' extra; do
+    extra_rel="${extra#"$STORE/assets"/}"
+    valid_relative_path "$extra_rel" || die "GC: ruta de asset invalida: $extra_rel"
+  done < <(find -P "$STORE/assets" -type f -print0 | LC_ALL=C sort -z)
+
   LC_ALL=C sort -t $'\t' -k1,1nr -k2,2 "$inventory" >"$ordered"
   local -a keep_recent=()
   while IFS=$'\t' read -r timestamp release; do
@@ -636,12 +646,8 @@ cmd_gc() {
 
   # Under exclusive store lock, also sweep orphaned unreferenced files in assets/
   # and stale staging artifacts left by killed (SIGKILL) imports.
-  local extra extra_rel staged
-  extra="$(find -P "$STORE/assets" -mindepth 1 ! -type d ! -type f -print -quit)"
-  [[ -z "$extra" ]] || die "GC: asset no regular o symlink rechazado: ${extra#"$STORE/assets"/}"
   while IFS= read -r -d '' extra; do
     extra_rel="${extra#"$STORE/assets"/}"
-    valid_relative_path "$extra_rel" || die "GC: ruta de asset invalida: $extra_rel"
     if ! path_referenced "$extra_rel"; then
       rm -f -- "$extra"
     fi

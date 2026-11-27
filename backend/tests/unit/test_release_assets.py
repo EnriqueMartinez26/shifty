@@ -439,6 +439,48 @@ def test_gc_preserves_explicit_rollback_protection(tmp_path: Path) -> None:
     assert manifests == {"A", "C", "D", "E"}
 
 
+def test_gc_rejects_invalid_orphan_before_pruning_releases(tmp_path: Path) -> None:
+    fixtures = tmp_path / "fixtures"
+    store = tmp_path / "host-assets"
+    releases = tuple(f"build{index}" for index in range(7))
+    for release in releases:
+        _import(tmp_path, store, _tree(fixtures, release), release)
+    for index, release in enumerate(releases):
+        _set_import_time(store / ".manifests" / f"{release}.manifest", 100 + index)
+
+    orphan = store / "assets" / "orphan name.js"
+    orphan.write_text("must remain on rejected GC\n", encoding="utf-8")
+    before = {
+        path.relative_to(store): path.read_bytes()
+        for folder in ("assets", ".manifests")
+        for path in (store / folder).rglob("*")
+        if path.is_file()
+    }
+
+    result = _helper(
+        tmp_path,
+        "gc",
+        store.as_posix(),
+        releases[-1],
+        releases[-2],
+        str(AGE_14_DAYS),
+        "3",
+    )
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "GC: ruta de asset invalida: orphan name.js" in result.stderr
+    after = {
+        path.relative_to(store): path.read_bytes()
+        for folder in ("assets", ".manifests")
+        for path in (store / folder).rglob("*")
+        if path.is_file()
+    }
+    assert after == before
+    assert not list((store / ".staging").iterdir())
+    assert not (store / "lock").exists()
+
+
 def test_gc_does_not_remove_release_younger_than_fourteen_days(tmp_path: Path) -> None:
     fixtures = tmp_path / "fixtures"
     store = tmp_path / "host-assets"
