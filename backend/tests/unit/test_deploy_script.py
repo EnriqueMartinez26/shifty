@@ -659,6 +659,32 @@ def test_manual_rollback_preserves_current_on_failed_atomic_publish(host: Host) 
     _assert_release_state(host, current="v2", previous="v1")
 
 
+def test_manual_rollback_reports_failed_replica_cleanup(host: Host) -> None:
+    _con_previous(host, actual="v2", previa="v1")
+    state = host.repo / ".deploy"
+    before = {name: (state / name).read_bytes() for name in ("current", "previous")}
+    docker = host.raiz / "bin" / "docker"
+    original = docker.read_text(encoding="utf-8")
+    assert "  rm)\n" in original
+    docker.write_text(
+        original.replace("  rm)\n", "  rm)\n    exit 1\n"),
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    result = host.correr(
+        "deploy.sh", "rollback", FAKE_UP_BACKEND_EXIT="1", **_BASE_DEPLOY
+    )
+
+    assert result.returncode == 2, result.stderr
+    alerts = _alerts(result.stderr)
+    assert len(alerts) == 1, alerts
+    assert "docker rm -f" in alerts[0], alerts
+    assert "puede haber servicios de distintas versiones" in alerts[0], alerts
+    assert {name: (state / name).read_bytes() for name in before} == before
+    assert not (state / "lock").exists()
+
+
 @pytest.mark.parametrize(
     "fail_on", ["", "v1", "v2"], ids=["restored", "rollback", "deploy"]
 )
