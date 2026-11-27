@@ -302,13 +302,30 @@ verify_manifest() {
   MANIFEST_OCI_REF="$oci_ref"
 }
 
+VALIDATE_LIST=""
+VALIDATE_ENTRIES=""
+
+cleanup_validate() {
+  [[ -z "$VALIDATE_LIST" ]] || rm -f -- "$VALIDATE_LIST" 2>/dev/null || true
+  [[ -z "$VALIDATE_ENTRIES" ]] || rm -f -- "$VALIDATE_ENTRIES" 2>/dev/null || true
+  VALIDATE_LIST=""
+  VALIDATE_ENTRIES=""
+}
+
 cmd_validate() {
-  local store="$1" source="${2%/}" list entries
+  local store="$1" source="${2%/}"
   prepare_store "$store"
-  list="$(mktemp "$STORE/.staging/list.XXXXXX")"
-  entries="$(mktemp "$STORE/.staging/entries.XXXXXX")"
-  source_entries "$source" "$list" >"$entries"
-  rm -f -- "$list" "$entries"
+  VALIDATE_LIST=""
+  VALIDATE_ENTRIES=""
+  trap cleanup_validate EXIT
+  trap_cleanup_signals
+  VALIDATE_LIST="$(mktemp "$STORE/.staging/list.XXXXXX")" ||
+    die "no pude crear inventario temporal de validacion"
+  VALIDATE_ENTRIES="$(mktemp "$STORE/.staging/entries.XXXXXX")" ||
+    die "no pude crear entradas temporales de validacion"
+  source_entries "$source" "$VALIDATE_LIST" >"$VALIDATE_ENTRIES"
+  cleanup_validate
+  clear_cleanup_signals
 }
 
 cmd_capacity() {

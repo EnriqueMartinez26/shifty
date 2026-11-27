@@ -188,6 +188,48 @@ ln() {
     assert not list((store / ".staging").iterdir())
 
 
+def test_failed_manifest_publication_preserves_existing_release(tmp_path: Path) -> None:
+    store = tmp_path / "host-assets"
+    source_a = _tree(tmp_path / "fixtures", "A")
+    source_b = _tree(tmp_path / "fixtures", "B")
+    _import(tmp_path, store, source_a, "A")
+    before = {
+        path.relative_to(store): path.read_bytes()
+        for folder in ("assets", ".manifests")
+        for path in (store / folder).rglob("*")
+        if path.is_file()
+    }
+    hook = tmp_path / "fail-manifest.sh"
+    hook.write_text(
+        "ln() {\n"
+        '  case "${!#}" in *.manifest) return 71;; esac\n'
+        '  command ln "$@"\n'
+        "}\n",
+        encoding="utf-8",
+    )
+
+    result = _helper(
+        tmp_path,
+        "import",
+        store.as_posix(),
+        "B",
+        _image_id("B"),
+        source_b.as_posix(),
+        env={"BASH_ENV": hook.as_posix()},
+    )
+
+    assert result.returncode == 1, result.stderr
+    assert "manifest concurrente o incompatible" in result.stderr
+    after = {
+        path.relative_to(store): path.read_bytes()
+        for folder in ("assets", ".manifests")
+        for path in (store / folder).rglob("*")
+        if path.is_file()
+    }
+    assert after == before
+    assert not list((store / ".staging").iterdir())
+
+
 def test_tampered_asset_fails_manifest_verification(tmp_path: Path) -> None:
     store = tmp_path / "host-assets"
     source = _tree(tmp_path / "fixtures", "A")
@@ -563,6 +605,36 @@ def test_rejects_dotfile_asset_paths(tmp_path: Path, relative: str) -> None:
     assert not (store / ".manifests" / "A.manifest").exists()
     assert not (store / "assets" / "chunk-A.js").exists()
     assert not (store / "assets" / relative).exists()
+
+
+def test_validate_accepts_valid_assets_and_cleans_staging(tmp_path: Path) -> None:
+    store = tmp_path / "host-assets"
+    source = _tree(tmp_path / "fixtures", "A")
+
+    result = _helper(tmp_path, "validate", store.as_posix(), source.as_posix())
+
+    assert result.returncode == 0, result.stderr
+    assert "count=3" in result.stderr
+    assert not list((store / ".staging").iterdir())
+    assert not list((store / ".manifests").iterdir())
+
+
+def test_validate_cleans_staging_files_when_source_is_invalid(tmp_path: Path) -> None:
+    store = tmp_path / "host-assets"
+    existing_source = _tree(tmp_path / "fixtures", "A")
+    _import(tmp_path, store, existing_source, "A")
+    before_asset = (store / "assets" / "chunk-A.js").read_bytes()
+    before_manifest = (store / ".manifests" / "A.manifest").read_bytes()
+    invalid_source = _tree(tmp_path / "fixtures", "B")
+    (invalid_source / ".private.js").write_text("not public\n", encoding="utf-8")
+
+    result = _helper(tmp_path, "validate", store.as_posix(), invalid_source.as_posix())
+
+    assert result.returncode == 1, result.stderr
+    assert "ruta de asset invalida" in result.stderr
+    assert (store / "assets" / "chunk-A.js").read_bytes() == before_asset
+    assert (store / ".manifests" / "A.manifest").read_bytes() == before_manifest
+    assert not list((store / ".staging").iterdir())
 
 
 @pytest.mark.parametrize("subcommand", ["store", "prepare"])
