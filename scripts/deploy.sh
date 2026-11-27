@@ -16,19 +16,21 @@
 #      con DEPLOY_GITHUB_TOKEN si el repo es privado; `workflow_dispatch` de
 #      build-images.yml publica sin esa compuerta). El rollback no pregunta:
 #      es el camino de emergencia.
-#   2. Guarda la version que corre hoy en .deploy/previous, salvo en un
-#      redeploy del mismo sha: ahi previous queda como estaba.
-#   3. `pull` de las imagenes de APP_VERSION y verificacion de que cada
+#   2. `pull` de las imagenes de APP_VERSION y verificacion de que cada
 #      `imagen:tag` quedo local (las construye CI:
 #      .github/workflows/build-images.yml). El VPS NUNCA construye: todo `up`
 #      lleva --no-build y --remove-orphans (un servicio renombrado, como
 #      `redis` -> `redis_cache`/`redis_state`, dejaba vivo el contenedor viejo
 #      con su puerto). `run` no tiene --no-build en ninguna version de
 #      Compose (ver `migrar`).
-#   4. MIGRA ANTES DE RECREAR, con el codigo viejo sirviendo:
+#   3. MIGRA ANTES DE RECREAR, con el codigo viejo sirviendo:
 #      `compose run --rm --no-deps backend alembic upgrade head`. Por eso las
 #      migraciones son expand/contract (CLAUDE.md §3): el codigo viejo tiene
 #      que funcionar contra el esquema nuevo.
+#   4. Guarda en `.deploy/previous` la version que corre hoy, solo despues de
+#      un pull y una migracion exitosos. En un redeploy del mismo sha previous
+#      queda como estaba. Asi un fallo anterior al rollout preserva el destino
+#      de rollback que ya existia.
 #   5. Backend y frontend graduales (los dos servicios detras del borde):
 #      levanta las replicas nuevas AL LADO de las viejas (`--no-recreate
 #      --scale`), espera que esten sanas (`--wait`), deja que nginx las
@@ -136,10 +138,21 @@ version_en_curso() {
   fi
   # Primer deploy con este script: el tag de la imagen del backend que corre.
   local id imagen
-  id="$(docker compose ps -q "$DEPLOY_BACKEND_SERVICE" | head -n 1)"
+  id="$(docker compose ps -q "$DEPLOY_BACKEND_SERVICE" | head -n 1)" || return 1
   [ -n "$id" ] || return 0
-  imagen="$(docker inspect -f '{{.Config.Image}}' "$id")"
+  imagen="$(docker inspect -f '{{.Config.Image}}' "$id")" || return 1
   case "$imagen" in *:*) printf '%s\n' "${imagen##*:}" ;; esac
+}
+
+# Publish one complete marker or leave the previous contents in place.
+escribir_marcador() {
+  local destino="$estado_dir/$1" temporal
+  temporal="$(mktemp "$destino.XXXXXX")" || return 1
+  if printf '%s\n' "$2" >"$temporal" && mv -fT -- "$temporal" "$destino"; then
+    return 0
+  fi
+  rm -f -- "$temporal"
+  return 1
 }
 
 version_mayor_o_igual() {
@@ -332,39 +345,58 @@ preflight() {
   # igual sirve y se avisa, en vez de frenar el deploy. 0750: el deploy corre
   # como `deploy` y lee last-success (docs/DEPLOY_RUNBOOK.md §1).
   if [ ! -d "$BACKUP_DIR" ]; then
-    mkdir -p "$BACKUP_DIR" ||
-      die "preflight: no se pudo crear $BACKUP_DIR (crearlo como root: install -d -o root -g deploy -m 0750 $BACKUP_DIR)"
+    if ! mkdir -p "$BACKUP_DIR"; then
+      log "ERROR: preflight: no se pudo crear $BACKUP_DIR (crearlo como root: install -d -o root -g deploy -m 0750 $BACKUP_DIR)"
+      return 1
+    fi
     chmod 0750 "$BACKUP_DIR" 2>/dev/null || log "preflight: no pude dejar $BACKUP_DIR en 0750"
     log "preflight: cree $BACKUP_DIR"
   fi
 
   local archivos
-  archivos="$(compose_file_efectivo)"
+  archivos="$(compose_file_efectivo)" || archivos=""
   case ":$archivos:" in
     *":$DEPLOY_PROD_COMPOSE:"* | *"/$DEPLOY_PROD_COMPOSE:"*) ;;
-    *) die "preflight: COMPOSE_FILE (${archivos:-vacio}) no incluye $DEPLOY_PROD_COMPOSE; fijarlo en el .env del servidor (docs/DEPLOY_RUNBOOK.md §1)" ;;
+    *)
+      log "ERROR: preflight: COMPOSE_FILE (${archivos:-vacio}) no incluye $DEPLOY_PROD_COMPOSE; fijarlo en el .env del servidor (docs/DEPLOY_RUNBOOK.md §1)"
+      return 1 ;;
   esac
 
   local version
   version="$(docker compose version --short 2>/dev/null || true)"
   version="${version#v}"
   if [ -z "$version" ] || ! version_mayor_o_igual "$version" "$DEPLOY_MIN_COMPOSE"; then
-    die "preflight: Docker Compose ${version:-?} < 2.24: no entiende \`!reset\` y publicaria los puertos internos (docs/RELEASE_CHECKLIST.md)"
+    log "ERROR: preflight: Docker Compose ${version:-?} < 2.24: no entiende \`!reset\` y publicaria los puertos internos (docs/RELEASE_CHECKLIST.md)"
+    return 1
   fi
-  docker compose config -q || die "preflight: docker compose config no valida (COMPOSE_FILE en el .env del servidor?)"
+  if ! docker compose config -q; then
+    log "ERROR: preflight: docker compose config no valida (COMPOSE_FILE en el .env del servidor?)"
+    return 1
+  fi
 
   local servicios s
-  servicios=" $(docker compose config --services | tr '\n' ' ') "
+  if ! servicios="$(docker compose config --services | tr '\n' ' ')"; then
+    log "ERROR: preflight: no se pudieron listar los servicios de docker compose"
+    return 1
+  fi
+  servicios=" $servicios "
   for s in $DEPLOY_SERVICES; do
     case "$servicios" in
       *" $s "*) ;;
-      *) die "preflight: el servicio $s no existe en el compose; ajustar DEPLOY_SERVICES" ;;
+      *)
+        log "ERROR: preflight: el servicio $s no existe en el compose; ajustar DEPLOY_SERVICES"
+        return 1 ;;
     esac
   done
-  if [ -z "$(docker compose ps -q db)" ]; then
-    die "preflight: la base (servicio db) no esta corriendo; el deploy no la levanta (--no-deps)"
+  local base
+  if ! base="$(docker compose ps -q db)" || [ -z "$base" ]; then
+    log "ERROR: preflight: no se pudo confirmar que db esta corriendo; revisar docker compose ps -q db"
+    return 1
   fi
-  [ -n "$DEPLOY_HEALTH_URL" ] || die "preflight: falta DOMAIN (o DEPLOY_HEALTH_URL) para la compuerta"
+  if [ -z "$DEPLOY_HEALTH_URL" ]; then
+    log "ERROR: preflight: falta DOMAIN (o DEPLOY_HEALTH_URL) para la compuerta"
+    return 1
+  fi
 
   [ "$completo" = 1 ] || return 0
 
@@ -413,16 +445,35 @@ recargar_nginx() {
 # crea las que faltan con la configuracion nueva y deja las existentes.
 # Uso: servicio_gradual <servicio> <replicas nuevas>. El servicio no puede
 # fijar container_name (un nombre fijo impide una segunda replica).
+# Return 1 when the old replicas were not touched, 2 when state is uncertain.
 servicio_gradual() {
   local servicio="$1" replicas="$2"
   if [ "$DEPLOY_ROLLING" != 1 ]; then
     log "$servicio: recreacion directa (DEPLOY_ROLLING=0): 5-10 s de 502"
-    docker compose up -d --no-deps --no-build --remove-orphans --wait --wait-timeout "$DEPLOY_WAIT_TIMEOUT" "$servicio" || return 1
+    if ! docker compose up -d --no-deps --no-build --remove-orphans --wait --wait-timeout "$DEPLOY_WAIT_TIMEOUT" "$servicio"; then
+      causa_servicio="fallo la recreacion directa de $servicio"
+      return 2
+    fi
     return 0
   fi
 
-  local viejas=() todas=() nuevas=() id
-  mapfile -t viejas < <(docker compose ps -q "$servicio")
+  local viejas=() detenidas=() todas=() nuevas=() id salida activas
+  # Existing stopped containers can also be started by --no-recreate; never
+  # count them as newly created replicas of the requested release.
+  if ! salida="$(docker compose ps -aq "$servicio")"; then
+    causa_servicio="docker compose ps -aq $servicio fallo antes de crear replicas"
+    return 1
+  fi
+  if [ -n "$salida" ]; then
+    mapfile -t viejas <<<"$salida"
+    if ! activas="$(docker compose ps -q "$servicio")"; then
+      causa_servicio="docker compose ps -q $servicio fallo antes de crear replicas"
+      return 1
+    fi
+    for id in "${viejas[@]}"; do
+      case " ${activas//$'\n'/ } " in *" $id "*) ;; *) detenidas+=("$id") ;; esac
+    done
+  fi
   local total=$((${#viejas[@]} + replicas))
   log "$servicio: ${#viejas[@]} replicas viejas, levanto $replicas nuevas"
 
@@ -430,18 +481,38 @@ servicio_gradual() {
   docker compose up -d --no-deps --no-build --remove-orphans --no-recreate --wait --wait-timeout "$DEPLOY_WAIT_TIMEOUT" \
     --scale "$servicio=$total" "$servicio" || fallo=1
 
-  mapfile -t todas < <(docker compose ps -q "$servicio")
+  if ! salida="$(docker compose ps -aq "$servicio")"; then
+    causa_servicio="docker compose ps -aq $servicio fallo despues de crear replicas"
+    return 2
+  fi
+  if [ -n "$salida" ]; then
+    mapfile -t todas <<<"$salida"
+  fi
   for id in "${todas[@]}"; do
     case " ${viejas[*]} " in *" $id "*) ;; *) nuevas+=("$id") ;; esac
   done
 
   if [ "$fallo" = 1 ]; then
     if [ "${#nuevas[@]}" -gt 0 ]; then
-      docker rm -f "${nuevas[@]}" >/dev/null || true
+      if ! docker rm -f "${nuevas[@]}" >/dev/null; then
+        causa_servicio="no se pudieron quitar las replicas nuevas de $servicio (docker rm -f)"
+        return 2
+      fi
     fi
-    log "$servicio: las replicas nuevas no quedaron sanas en ${DEPLOY_WAIT_TIMEOUT} s; se descartaron y siguen las viejas"
+    # Compose may have restarted old containers despite --no-recreate.
+    if [ "${#detenidas[@]}" -gt 0 ] &&
+      ! docker stop -t "$DEPLOY_STOP_TIMEOUT" "${detenidas[@]}" >/dev/null; then
+      causa_servicio="no se pudo restaurar el estado previo de las replicas detenidas de $servicio (docker stop)"
+      return 2
+    fi
+    causa_servicio="el $servicio nuevo no quedo sano"
+    log "$servicio: fallo la creacion o la espera de salud (${DEPLOY_WAIT_TIMEOUT} s); se descartaron las replicas nuevas y se conservo el estado previo de las viejas"
     log "$servicio: si el error dice container_name, el servicio no se puede escalar (DEPLOY_ROLLING=0)"
     return 1
+  fi
+  if [ "${#nuevas[@]}" -ne "$replicas" ]; then
+    causa_servicio="$servicio: se esperaban $replicas replicas nuevas y se vieron ${#nuevas[@]}"
+    return 2
   fi
 
   # nginx re-resuelve el servicio solo (`server backend:8000 resolve`,
@@ -451,10 +522,19 @@ servicio_gradual() {
   # al conectar y nginx lo reintenta en otra replica (`proxy_next_upstream`
   # por defecto: error timeout). El reload del final es por si cambio la
   # imagen o la config de nginx.
-  sleep "$DEPLOY_DNS_SETTLE"
+  if ! sleep "$DEPLOY_DNS_SETTLE"; then
+    causa_servicio="fallo la espera DNS antes de quitar las replicas viejas de $servicio"
+    return 2
+  fi
   if [ "${#viejas[@]}" -gt 0 ]; then
-    docker stop -t "$DEPLOY_STOP_TIMEOUT" "${viejas[@]}" >/dev/null || return 1
-    docker rm "${viejas[@]}" >/dev/null || return 1
+    if ! docker stop -t "$DEPLOY_STOP_TIMEOUT" "${viejas[@]}" >/dev/null; then
+      causa_servicio="docker stop fallo al detener las replicas viejas de $servicio"
+      return 2
+    fi
+    if ! docker rm "${viejas[@]}" >/dev/null; then
+      causa_servicio="docker rm fallo al quitar las replicas viejas de $servicio"
+      return 2
+    fi
   fi
   log "$servicio: ${#nuevas[@]} replicas nuevas sirviendo"
 }
@@ -464,20 +544,20 @@ backend_gradual() {
 }
 
 # Solo si el frontend esta en DEPLOY_SERVICES (un staging sin SPA lo saca).
-# Devuelve 1 si la replica nueva no quedo sana (sigue la vieja) y 2 si el
-# borde no recargo despues de bajar la vieja.
+# Propagates the rollout error; an edge reload failure is also state-changing.
 frontend_gradual() {
   case " $DEPLOY_SERVICES " in
     *" $DEPLOY_FRONTEND_SERVICE "*) ;;
     *) return 0 ;;
   esac
-  servicio_gradual "$DEPLOY_FRONTEND_SERVICE" "$DEPLOY_FRONTEND_REPLICAS" || return 1
+  servicio_gradual "$DEPLOY_FRONTEND_SERVICE" "$DEPLOY_FRONTEND_REPLICAS" || return $?
   # Revision del PR #188: borrada la replica vieja, nginx la sigue teniendo
   # como peer hasta re-resolver (valid=5s) y la mitad de las conexiones nuevas
   # iban a una IP que ya no existe. El reload re-resuelve `frontend` en el
   # momento; proxy_connect_timeout 2s (nginx.prod.conf) cubre los requests
   # que lleguen antes.
   if ! recargar_nginx; then
+    causa_servicio="el borde no recargo despues de renovar el frontend"
     log "$DEPLOY_FRONTEND_SERVICE: nginx -t o reload fallo despues de bajar la replica vieja"
     return 2
   fi
@@ -495,13 +575,19 @@ resto_de_la_app() {
 # Cada `imagen:tag` que va a correr tiene que estar local: sin esto, un pull
 # a medias terminaba en un `up` que construia o que fallaba a mitad de camino.
 imagenes_locales() {
-  local imagen faltan=""
+  local imagen imagenes faltan=""
   # shellcheck disable=SC2086
-  for imagen in $(docker compose config --images $DEPLOY_SERVICES); do
+  if ! imagenes="$(docker compose config --images $DEPLOY_SERVICES)" || [ -z "$imagenes" ]; then
+    causa_imagenes="no se pudieron verificar las imagenes locales (docker compose config --images)"
+    log "$causa_imagenes"
+    return 1
+  fi
+  for imagen in $imagenes; do
     docker image inspect "$imagen" >/dev/null 2>&1 || faltan="$faltan $imagen"
   done
   if [ -n "$faltan" ]; then
-    log "faltan imagenes locales:$faltan"
+    causa_imagenes="faltan imagenes locales:$faltan"
+    log "$causa_imagenes"
     return 1
   fi
 }
@@ -529,11 +615,17 @@ compuerta() {
   fi
 
   local ids enfermos
-  ids="$(docker compose ps -q | tr '\n' ' ')"
+  if ! ids="$(docker compose ps -q | tr '\n' ' ')"; then
+    log "compuerta: no se pudieron listar contenedores (docker compose ps -q)"
+    return 1
+  fi
   if [ -n "${ids// /}" ]; then
     # shellcheck disable=SC2086
-    enfermos="$(docker inspect -f '{{.Name}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' $ids |
-      awk '$2 == "unhealthy" { sub("^/", "", $1); print $1 }' | tr '\n' ' ')"
+    if ! enfermos="$(docker inspect -f '{{.Name}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' $ids |
+      awk '$2 == "unhealthy" { sub("^/", "", $1); print $1 }' | tr '\n' ' ')"; then
+      log "compuerta: no se pudo verificar la salud de los contenedores (docker inspect)"
+      return 1
+    fi
     if [ -n "${enfermos// /}" ]; then
       log "compuerta: contenedores unhealthy: $enfermos"
       return 1
@@ -566,40 +658,88 @@ compuerta() {
 
 # --- subcomandos ------------------------------------------------------------
 
-# pull + backend + resto + reload + compuerta, sin migrar.
+# The caller owns the alert and provides the shell locals causa and estado.
+# Status 1: old replicas untouched. Status 2: services or current may have changed.
+aplicar_version() {
+  local version="$1" causa_servicio="" codigo=0
+  backend_gradual || codigo=$?
+  if [ "$codigo" != 1 ]; then
+    estado="No se actualizo .deploy/current; puede haber servicios de distintas versiones."
+  fi
+  if [ "$codigo" != 0 ]; then
+    causa="$causa_servicio"
+  elif ! frontend_gradual; then
+    causa="$causa_servicio"
+  elif ! resto_de_la_app; then
+    causa="fallo la recreacion de los workers (docker compose up)"
+  elif ! recargar_nginx; then
+    causa="el borde no recargo (nginx -t o nginx -s reload)"
+  elif ! escribir_marcador current "$version"; then
+    causa="no se pudo escribir .deploy/current; revisar permisos y espacio en .deploy"
+  else
+    estado=".deploy/current registra $version, pero la salud de la version no fue confirmada."
+    if compuerta; then
+      return 0
+    fi
+    causa="fallo la compuerta"
+  fi
+  if [ "$codigo" = 1 ]; then
+    return 1
+  fi
+  return 2
+}
+
+# Pull and apply the rollback target, without migrations or its own alerts.
 desplegar_version() {
-  local version="$1" etiqueta="$2"
+  local version="$1" causa_imagenes=""
   export APP_VERSION="$version"
   # shellcheck disable=SC2086
-  docker compose pull $DEPLOY_SERVICES || log "$etiqueta: pull fallo; sigo solo si las imagenes de $version estan locales"
+  docker compose pull $DEPLOY_SERVICES || log "rollback: pull fallo; sigo solo si las imagenes de $version estan locales"
   if ! imagenes_locales; then
-    alert "deploy: $etiqueta a $version imposible, faltan imagenes locales" \
-      "Sin pull y sin las imagenes en el host no hay a que volver. No se toco nada."
+    causa="$causa_imagenes"
+    estado="$estado Revisar el acceso a GHCR y las imagenes del destino."
     return 2
   fi
-  backend_gradual || return 1
-  frontend_gradual || return 1
-  resto_de_la_app || return 1
-  recargar_nginx || return 1
-  printf '%s\n' "$version" >"$estado_dir/current"
-  compuerta
+  aplicar_version "$version"
+}
+
+intentar_rollback() {
+  local modo="$1"
+  # In manual mode, Compose needs the target before even running preflight.
+  # Automatic rollback already has a target saved under the deploy's lock.
+  if [ "$modo" = manual ]; then
+    if ! destino="$(head -n 1 "$estado_dir/previous" 2>/dev/null)" || [ -z "$destino" ]; then
+      causa="no hay version anterior legible en .deploy/previous"
+      return 1
+    fi
+  fi
+  case "$destino" in
+    '' | *[!A-Za-z0-9_.-]*)
+      causa="la version en .deploy/previous no es un tag valido"
+      return 1 ;;
+  esac
+  export APP_VERSION="$destino"
+  if [ "$modo" = manual ] && ! preflight 0; then
+    causa="fallo el preflight; revisar el error anterior antes de reintentar"
+    return 1
+  fi
+  log "rollback a $destino (sin migrar)"
+  desplegar_version "$destino" || return 2
 }
 
 cmd_rollback() {
-  local anterior
-  anterior="$(head -n 1 "$estado_dir/previous" 2>/dev/null || true)"
-  [ -n "$anterior" ] || die "rollback: no hay version anterior en $estado_dir/previous"
-  log "rollback a $anterior (sin migrar)"
-  local codigo=0
-  desplegar_version "$anterior" rollback || codigo=$?
+  local destino="${2:-}" causa="" codigo=0
+  local estado="No se modificaron los servicios ni los marcadores en este intento."
+  intentar_rollback "$1" || codigo=$?
   if [ "$codigo" = 0 ]; then
-    log "rollback: ok, corre $anterior"
+    log "rollback: ok, corre $destino"
     return 0
   fi
-  [ "$codigo" = 2 ] && return 2
-  alert "deploy: el ROLLBACK a $anterior tambien fallo la compuerta" \
-    "Intervenir a mano: docker compose ps; docker compose logs --tail 200 backend nginx"
-  return 2
+  if [ "$codigo" = 2 ]; then
+    estado="$estado Intervenir a mano: APP_VERSION=$destino docker compose ps; APP_VERSION=$destino docker compose logs --tail 200 backend nginx."
+  fi
+  alert "deploy: el ROLLBACK ($1) fallo: $causa" "$estado"
+  return "$codigo"
 }
 
 cmd_deploy() {
@@ -611,59 +751,53 @@ cmd_deploy() {
   # Un redeploy del sha que ya corre (re-correr un deploy que salio bien) no
   # toca previous: pisarlo con ese mismo sha perdia el destino del rollback
   # (2026-10-12, produccion: previous paso de a203ee54 a 494f5072).
-  local anterior redeploy=0
-  anterior="$(version_en_curso)"
+  local anterior redeploy=0 causa_imagenes=""
+  anterior="$(version_en_curso)" ||
+    die "deploy: no se pudo identificar la version en curso; revisar .deploy/current y docker compose ps"
   if [ -n "$anterior" ] && [ "$anterior" = "$nueva" ]; then
     redeploy=1
     log "deploy: redeploy de la misma version $nueva; previous sigue en $(head -n 1 "$estado_dir/previous" 2>/dev/null || echo '(ninguna)')"
-  elif [ -n "$anterior" ]; then
-    printf '%s\n' "$anterior" >"$estado_dir/previous"
   fi
   log "deploy: ${anterior:-(sin version previa)} -> $nueva"
 
   export APP_VERSION="$nueva"
   # shellcheck disable=SC2086
   docker compose pull $DEPLOY_SERVICES || die "deploy: pull de $nueva fallo (la imagen esta publicada en GHCR? docker login ghcr.io?)"
-  imagenes_locales || die "deploy: despues del pull faltan imagenes de $nueva; no se migra ni se recrea nada"
-  migrar
+  imagenes_locales || die "deploy: $causa_imagenes; no se migra ni se recrea nada"
+  migrar || die "deploy: fallo la migracion a head; revisar la salida de Alembic. No se recreo ningun servicio."
 
-  if ! backend_gradual; then
-    alert "deploy $nueva: el backend nuevo no quedo sano" "Siguen sirviendo las replicas de ${anterior:-antes}. La migracion ya corrio (expand/contract)."
-    exit 1
+  # Keep the old rollback target on failures that precede the rollout.
+  if [ -n "$anterior" ] && [ "$redeploy" = 0 ]; then
+    escribir_marcador previous "$anterior" ||
+      die "deploy: no se pudo escribir .deploy/previous; revisar permisos y espacio en .deploy. No se recreo ningun servicio."
   fi
-  # Un frontend nuevo que no queda sano cae aca: siguen la SPA vieja y el
-  # backend nuevo, y el rollback vuelve a dejar las dos en la version anterior.
-  # La alerta nombra la causa real (revision del PR #188: decia "compuerta").
-  local causa="fallo la compuerta" codigo_front=0
-  frontend_gradual || codigo_front=$?
-  case "$codigo_front" in
-    0)
-      if resto_de_la_app && recargar_nginx && printf '%s\n' "$nueva" >"$estado_dir/current" && compuerta; then
-        log "deploy: ok, corre $nueva"
-        return 0
-      fi
-      ;;
-    2) causa="el borde no recargo despues de renovar el frontend" ;;
-    *) causa="el frontend nuevo no quedo sano" ;;
-  esac
 
-  # En un redeploy, antes ya corria esta misma version: no hay estado al que
-  # volver. Ir a previous seria cambiar de version sin que nadie lo pidiera, y
-  # un sha que ya paso la compuerta y ahora falla apunta al entorno (rabbitmq,
-  # base, disco), no al codigo. Se avisa y previous queda intacto.
+  local causa="" codigo=0
+  local estado="Se conservo el estado previo de las replicas viejas y no se actualizo .deploy/current. La migracion ya corrio (expand/contract)."
+  aplicar_version "$nueva" || codigo=$?
+  if [ "$codigo" = 0 ]; then
+    log "deploy: ok, corre $nueva"
+    return 0
+  fi
+  if [ "$codigo" = 1 ]; then
+    alert "deploy $nueva: $causa" "$estado"
+    return 1
+  fi
   if [ "$redeploy" = 1 ]; then
     alert "deploy $nueva: $causa en un redeploy de la misma version; sin rollback automatico" \
-      "Sigue corriendo $nueva, como antes. Revisar el entorno (docs/DEPLOY_RUNBOOK.md); si el codigo es el problema, bash scripts/deploy.sh rollback (o make rollback) vuelve a $(head -n 1 "$estado_dir/previous" 2>/dev/null || echo '(sin previous)')."
-    exit 1
+      "$estado Revisar el entorno (docs/DEPLOY_RUNBOOK.md); si el codigo es el problema, bash scripts/deploy.sh rollback (o make rollback) vuelve a $(head -n 1 "$estado_dir/previous" 2>/dev/null || echo '(sin previous)')."
+    return 1
   fi
-  alert "deploy $nueva: $causa, rollback a ${anterior:-?}" "Ver docs/DEPLOY_RUNBOOK.md"
   if [ "$DEPLOY_AUTO_ROLLBACK" != 1 ] || [ -z "$anterior" ]; then
+    alert "deploy $nueva: $causa; sin rollback automatico" "$estado Ver docs/DEPLOY_RUNBOOK.md."
     log "deploy: sin rollback automatico (DEPLOY_AUTO_ROLLBACK=$DEPLOY_AUTO_ROLLBACK, previa=${anterior:-ninguna})"
-    exit 1
+    return 1
   fi
-  local codigo=0
-  cmd_rollback || codigo=$?
-  exit $((codigo == 0 ? 1 : codigo))
+  alert "deploy $nueva: $causa, rollback a $anterior" "$estado Ver docs/DEPLOY_RUNBOOK.md."
+  if cmd_rollback automatico "$anterior"; then
+    return 1
+  fi
+  return 2
 }
 
 # El borde: se recarga en cada deploy; se RECREA solo si cambio su imagen o
@@ -708,13 +842,7 @@ case "${1:-deploy}" in
   edge) cmd_edge ;;
   rollback)
     tomar_lock
-    # El compose de produccion exige APP_VERSION hasta para `config`: el
-    # preflight ya corre con la version a la que se vuelve.
-    APP_VERSION="$(head -n 1 "$estado_dir/previous" 2>/dev/null || true)"
-    [ -n "$APP_VERSION" ] || die "rollback: no hay version anterior en $estado_dir/previous"
-    export APP_VERSION
-    preflight 0
-    cmd_rollback
+    cmd_rollback manual
     ;;
   preflight) preflight 1 ;;
   *) die "uso: $0 [deploy|rollback|edge|preflight]" ;;
