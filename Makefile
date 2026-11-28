@@ -71,7 +71,7 @@ clean:
 # make deploy APP_VERSION=<sha>: la imagen tiene que existir en GHCR
 # (.github/workflows/build-images.yml). Migra antes de recrear.
 deploy:
-	APP_VERSION="$(APP_VERSION)" bash scripts/deploy.sh deploy
+	APP_VERSION="$(APP_VERSION)" DEPLOY_RELEASE_DESCRIPTOR="$(DEPLOY_RELEASE_DESCRIPTOR)" bash scripts/deploy.sh deploy
 
 # Vuelve a .deploy/previous sin migrar (expand/contract).
 rollback:

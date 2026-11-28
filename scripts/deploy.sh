@@ -904,12 +904,17 @@ version_en_curso() {
     head -n 1 "$estado_dir/current"
     return
   fi
-  # Primer deploy con este script: el tag de la imagen del backend que corre.
+  # Primer deploy con este script: solo un tag puede aportar el source SHA.
   local id imagen
   id="$(docker compose ps -q "$DEPLOY_BACKEND_SERVICE" | head -n 1)" || return 1
   [ -n "$id" ] || return 0
   imagen="$(docker inspect -f '{{.Config.Image}}' "$id")" || return 1
-  case "$imagen" in *:*) printf '%s\n' "${imagen##*:}" ;; esac
+  case "$imagen" in
+    *@sha256:*)
+      log "deploy: la imagen activa esta fijada por digest, pero .deploy/current no existe; no se inferira el source SHA ni se guardara un rollback target sin verificar"
+      return 0 ;;
+    *:*) printf '%s\n' "${imagen##*:}" ;;
+  esac
 }
 
 # Publish one complete marker or leave the previous contents in place.

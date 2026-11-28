@@ -306,7 +306,7 @@ case "$1" in
               echo "ghcr.io/x/shifty-nginx:"
             fi ;;
             front*|*frontend*) if [ -n "${FAKE_RUNNING_VERSION:-}" ]; then echo "ghcr.io/enriquemartinez26/shifty-frontend:$FAKE_RUNNING_VERSION"; else echo "ghcr.io/x/shifty-frontend:"; fi ;;
-            *) if [ -n "${FAKE_RUNNING_VERSION:-}" ]; then echo "ghcr.io/enriquemartinez26/shifty-backend:$FAKE_RUNNING_VERSION"; else echo "ghcr.io/x/shifty-backend:"; fi ;;
+            *) if [ -n "${FAKE_RUNNING_BACKEND_CONFIG_IMAGE:-}" ]; then echo "$FAKE_RUNNING_BACKEND_CONFIG_IMAGE"; elif [ -n "${FAKE_RUNNING_VERSION:-}" ]; then echo "ghcr.io/enriquemartinez26/shifty-backend:$FAKE_RUNNING_VERSION"; else echo "ghcr.io/x/shifty-backend:"; fi ;;
           esac ;;
         *compose.service*) echo "/$id $svc" ;;
         *Health*) echo "/$id ${FAKE_HEALTH:-healthy}" ;;

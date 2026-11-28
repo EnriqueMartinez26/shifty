@@ -2859,3 +2859,100 @@ def test_backup_dir_que_no_se_puede_crear_sugiere_root_deploy_0750(
 
     assert resultado.returncode != 0
     assert "install -d -o root -g deploy -m 0750" in resultado.stderr
+
+
+def test_runbook_primer_deploy_pasa_el_descriptor_obligatorio() -> None:
+    runbook = (REPO_ROOT / "docs" / "DEPLOY_RUNBOOK.md").read_text(encoding="utf-8")
+    bootstrap = runbook.split("### First deploy on an empty host", 1)[1].split(
+        "## 2. Images (CI)", 1
+    )[0]
+    deploy_step = next(
+        line
+        for line in bootstrap.splitlines()
+        if re.match(r"\d+\.\s+\*\*Deploy\*\*:", line)
+    )
+
+    assert "DEPLOY_RELEASE_DESCRIPTOR=" in deploy_step
+    assert "bash scripts/deploy.sh deploy" in deploy_step
+
+
+def test_runbook_prepara_store_antes_de_iniciar_nginx_en_host_vacio() -> None:
+    runbook = (REPO_ROOT / "docs" / "DEPLOY_RUNBOOK.md").read_text(encoding="utf-8")
+    bootstrap = runbook.split("### First deploy on an empty host", 1)[1].split(
+        "## 2. Images (CI)", 1
+    )[0]
+    steps = bootstrap.splitlines()
+    prepare_index = next(
+        index
+        for index, line in enumerate(steps)
+        if "scripts/release-assets.sh prepare" in line
+    )
+    edge_index = next(
+        index for index, line in enumerate(steps) if "**The edge, alone**" in line
+    )
+
+    assert prepare_index < edge_index
+
+
+def test_primer_deploy_fallido_no_convierte_el_digest_en_previous(host: Host) -> None:
+    source_v1 = "a" * 40
+    source_v2 = "b" * 40
+    _preparar_borde(host)
+    release_v1 = _release_descriptor(host, source_v1)
+    _activar_retencion_borde(host)
+    state = host.repo / ".deploy"
+    for marker in (
+        "current",
+        "previous",
+        "current-release",
+        "previous-release",
+        "frontend-current",
+        "frontend-previous",
+        "edge-conf.sha256",
+        "edge-mode",
+    ):
+        (state / marker).unlink(missing_ok=True)
+    (host.fake / "backend_ids").unlink(missing_ok=True)
+    (host.fake / "frontend_ids").unlink(missing_ok=True)
+    (host.fake / "edge_mode").write_text("retention-v1\n", encoding="utf-8")
+    store = host.env["ASSET_STORE_PATH"]
+    prepare_store = host.correr("release-assets.sh", "prepare", store)
+    assert prepare_store.returncode == 0, prepare_store.stderr
+
+    failed_first_deploy = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=source_v1,
+        **release_v1,
+        DEPLOY_SKIP_QUALITY_CHECK="1",
+        FAKE_NGINX_EXIT="1",
+        **_BASE_DEPLOY,
+    )
+    assert failed_first_deploy.returncode != 0
+    assert not (state / "current").exists()
+    assert not (state / "previous").exists()
+
+    edge_recovery = host.correr(
+        "deploy.sh", "edge", APP_VERSION=source_v1, **_BASE_DEPLOY
+    )
+    assert edge_recovery.returncode == 0, edge_recovery.stderr
+    assert not (state / "current").exists()
+
+    digest = "sha256:" + "9" * 64
+    host.env["FAKE_RUNNING_BACKEND_CONFIG_IMAGE"] = (
+        f"ghcr.io/enriquemartinez26/shifty-backend@{digest}"
+    )
+    next_deploy = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=source_v2,
+        **_release_descriptor(host, source_v2),
+        DEPLOY_SKIP_QUALITY_CHECK="1",
+        **_BASE_DEPLOY,
+    )
+
+    assert next_deploy.returncode == 0, next_deploy.stderr
+    assert "no se inferira el source SHA" in next_deploy.stderr
+    assert (state / "current").read_text(encoding="utf-8").strip() == source_v2
+    assert not (state / "previous").exists()
+    assert not (state / "previous-release").exists()
