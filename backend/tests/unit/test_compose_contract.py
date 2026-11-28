@@ -989,9 +989,12 @@ def test_las_imagenes_de_app_en_produccion_exigen_referencias_de_release() -> No
 
 def test_el_borde_de_retencion_es_una_pareja_identificada_y_solo_lectura() -> None:
     nginx = _servicios_de_produccion()["nginx"]
-    labels = dict(nginx.get("labels") or {})
-    assert labels.get("com.shifty.edge-mode") == "retention-v1"
-    mounts = [v for v in nginx.get("volumes") or [] if isinstance(v, dict)]
+    raw_labels = nginx.get("labels")
+    assert isinstance(raw_labels, dict), raw_labels
+    assert raw_labels.get("com.shifty.edge-mode") == "retention-v1"
+    raw_volumes = nginx.get("volumes")
+    assert isinstance(raw_volumes, list), raw_volumes
+    mounts = [v for v in raw_volumes if isinstance(v, dict)]
     store = next(
         (v for v in mounts if v.get("target") == "/var/www/shifty-assets"), None
     )

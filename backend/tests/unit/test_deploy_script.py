@@ -1106,9 +1106,11 @@ def _importar_release_assets(
     store: Path, source: Path, source_sha: str, image_id: str
 ) -> str:
     oci_ref = f"ghcr.io/enriquemartinez26/shifty-frontend@{image_id}"
+    bash = BASH or shutil.which("bash")
+    assert bash is not None, "bash is required for release asset integration tests"
     resultado = subprocess.run(
         [
-            BASH,
+            bash,
             str(REPO_ROOT / "scripts" / "release-assets.sh"),
             "import-build",
             store.as_posix(),
@@ -1122,6 +1124,7 @@ def _importar_release_assets(
         check=False,
     )
     assert resultado.returncode == 0, resultado.stderr
+    assert isinstance(resultado.stdout, str)
     return resultado.stdout.strip()
 
 
