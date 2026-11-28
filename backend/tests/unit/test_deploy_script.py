@@ -1250,6 +1250,67 @@ def test_edge_repara_retorno_a_configuracion_legacy_y_luego_admite_deploy(
     assert deploy.returncode == 0, deploy.stderr
 
 
+def test_primer_deploy_admite_borde_retention_preiniciado_sin_marcadores(
+    host: Host,
+) -> None:
+    _preparar_borde(host)
+    _activar_retencion_borde(host)
+    state = host.repo / ".deploy"
+    for marker in (
+        "current",
+        "previous",
+        "current-release",
+        "previous-release",
+        "frontend-current",
+        "frontend-previous",
+        "edge-conf.sha256",
+        "edge-mode",
+    ):
+        (state / marker).unlink(missing_ok=True)
+    (host.fake / "backend_ids").unlink(missing_ok=True)
+    (host.fake / "frontend_ids").unlink(missing_ok=True)
+    (host.fake / "edge_mode").write_text("retention-v1\n", encoding="utf-8")
+
+    deploy = host.correr("deploy.sh", "deploy", APP_VERSION="v1", **_BASE_DEPLOY)
+
+    assert deploy.returncode == 0, deploy.stderr
+    assert (state / "current").read_text(encoding="utf-8").strip() == "v1"
+    assert not (state / "edge-mode").exists()
+
+    edge = host.correr("deploy.sh", "edge", APP_VERSION="v1", **_BASE_DEPLOY)
+
+    assert edge.returncode == 0, edge.stderr
+    assert (state / "edge-mode").read_text(encoding="utf-8") == "retention-v1\n"
+    assert (state / "edge-conf.sha256").is_file()
+
+
+def test_primer_deploy_frena_si_el_borde_preiniciado_no_coincide(host: Host) -> None:
+    _preparar_borde(host)
+    _activar_retencion_borde(host)
+    state = host.repo / ".deploy"
+    for marker in (
+        "current",
+        "previous",
+        "current-release",
+        "previous-release",
+        "frontend-current",
+        "frontend-previous",
+        "edge-conf.sha256",
+        "edge-mode",
+    ):
+        (state / marker).unlink(missing_ok=True)
+    (host.fake / "backend_ids").unlink(missing_ok=True)
+    (host.fake / "frontend_ids").unlink(missing_ok=True)
+    (host.fake / "edge_mode").write_text("legacy\n", encoding="utf-8")
+
+    result = host.correr("deploy.sh", "deploy", APP_VERSION="v1", **_BASE_DEPLOY)
+
+    assert result.returncode != 0
+    assert "inconsistente" in result.stdout.lower() + result.stderr.lower()
+    assert not _hay(host.llamadas(), r"compose (pull|run|up)")
+    assert not (state / "current").exists()
+
+
 def test_edge_activa_retencion_solo_con_pareja_completa_y_la_valida_para_deploy(
     host: Host,
 ) -> None:
@@ -1821,6 +1882,94 @@ def _release_descriptor(host: Host, source_sha: str = SHA) -> dict[str, str]:
         ASSET_STORE_PATH=(host.raiz / "release-assets").as_posix(),
     )
     return {"DEPLOY_RELEASE_DESCRIPTOR": descriptor.as_posix()}
+
+
+def test_rollback_conserva_el_destino_inmutable_y_no_hace_toggle(host: Host) -> None:
+    source_v1 = "a" * 40
+    source_v2 = "b" * 40
+    _preparar_deploy(host, actual=source_v1)
+    (host.repo / ".deploy" / "current").unlink()
+
+    deploy_v1 = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=source_v1,
+        **_release_descriptor(host, source_v1),
+        DEPLOY_SKIP_QUALITY_CHECK="1",
+        **_BASE_DEPLOY,
+    )
+    assert deploy_v1.returncode == 0, deploy_v1.stderr
+    release_v1 = (
+        (host.repo / ".deploy" / "current-release").read_text(encoding="utf-8").strip()
+    )
+    assets_v1 = (
+        (host.repo / ".deploy" / "frontend-current").read_text(encoding="utf-8").strip()
+    )
+
+    deploy_v2 = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=source_v2,
+        **_release_descriptor(host, source_v2),
+        DEPLOY_SKIP_QUALITY_CHECK="1",
+        **_BASE_DEPLOY,
+    )
+    assert deploy_v2.returncode == 0, deploy_v2.stderr
+    release_v2 = (
+        (host.repo / ".deploy" / "current-release").read_text(encoding="utf-8").strip()
+    )
+    assets_v2 = (
+        (host.repo / ".deploy" / "frontend-current").read_text(encoding="utf-8").strip()
+    )
+    assert (host.repo / ".deploy" / "previous").read_text(
+        encoding="utf-8"
+    ).strip() == source_v1
+    assert (host.repo / ".deploy" / "previous-release").read_text(
+        encoding="utf-8"
+    ).strip() == release_v1
+    assert (host.repo / ".deploy" / "frontend-previous").read_text(
+        encoding="utf-8"
+    ).strip() == assets_v1
+
+    rollback = host.correr("deploy.sh", "rollback", **_BASE_DEPLOY)
+
+    assert rollback.returncode == 0, rollback.stderr
+    assert (host.repo / ".deploy" / "current").read_text(
+        encoding="utf-8"
+    ).strip() == source_v1
+    assert (host.repo / ".deploy" / "previous").read_text(
+        encoding="utf-8"
+    ).strip() == source_v1
+    assert (host.repo / ".deploy" / "current-release").read_text(
+        encoding="utf-8"
+    ).strip() == release_v1
+    assert (host.repo / ".deploy" / "previous-release").read_text(
+        encoding="utf-8"
+    ).strip() == release_v1
+    assert (host.repo / ".deploy" / "frontend-current").read_text(
+        encoding="utf-8"
+    ).strip() == assets_v1
+    assert (host.repo / ".deploy" / "frontend-previous").read_text(
+        encoding="utf-8"
+    ).strip() == assets_v1
+
+    rollback_again = host.correr("deploy.sh", "rollback", **_BASE_DEPLOY)
+
+    assert rollback_again.returncode == 0, rollback_again.stderr
+    assert (host.repo / ".deploy" / "current").read_text(
+        encoding="utf-8"
+    ).strip() == source_v1
+    assert (host.repo / ".deploy" / "previous").read_text(
+        encoding="utf-8"
+    ).strip() == source_v1
+    assert (host.repo / ".deploy" / "current-release").read_text(
+        encoding="utf-8"
+    ).strip() == release_v1
+    assert (host.repo / ".deploy" / "previous-release").read_text(
+        encoding="utf-8"
+    ).strip() == release_v1
+    assert release_v2 != release_v1
+    assert assets_v2 != assets_v1
 
 
 def test_deploy_de_sha_sin_descriptor_frena_antes_de_quality_y_mutaciones(

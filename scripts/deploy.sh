@@ -669,7 +669,7 @@ hash_borde_config() {
 }
 
 verificar_borde_operativo() {
-  local deseado runtime huella aplicada modo_aplicado
+  local deseado runtime huella aplicada modo_aplicado hay_estado_app=0 marcador
   modo_borde_config || return 1
   deseado="$EDGE_DESIRED_MODE"
   modo_borde_runtime || return 1
@@ -681,9 +681,22 @@ verificar_borde_operativo() {
   aplicada="$(head -n 1 "$estado_dir/edge-conf.sha256" 2>/dev/null || true)"
   modo_aplicado="$(head -n 1 "$estado_dir/edge-mode" 2>/dev/null || true)"
 
-  # A clean host may deploy its first application before creating the edge.
-  # Once an application is recorded, a missing edge is no longer implicit legacy.
-  if [ "$runtime" = none ] && [ ! -s "$estado_dir/current" ]; then return 0; fi
+  # A first deploy can follow the documented raw Compose bootstrap, which may
+  # leave a valid edge running before deploy.sh has recorded its fingerprint.
+  # Admit only an empty application/edge state, and only a live edge matching
+  # the complete desired pair. Any prior marker makes the missing state stale.
+  for marcador in current previous current-release previous-release frontend-current frontend-previous; do
+    [ ! -e "$estado_dir/$marcador" ] || hay_estado_app=1
+  done
+  if [ "$hay_estado_app" = 0 ] &&
+    [ ! -e "$estado_dir/edge-conf.sha256" ] &&
+    [ ! -e "$estado_dir/edge-mode" ]; then
+    if [ "$runtime" = none ]; then return 0; fi
+    if { [ "$runtime" = legacy-v1 ] || [ "$runtime" = retention-v1 ]; } &&
+      [ "$deseado" = "$runtime" ]; then
+      return 0
+    fi
+  fi
   if [ "$deseado" = "$runtime" ] && [ "$huella" = "$aplicada" ]; then
     case "$deseado:$modo_aplicado" in
       legacy-v1:|legacy-v1:legacy-v1|retention-v1:retention-v1) return 0 ;;
@@ -1343,27 +1356,11 @@ intentar_rollback() {
 }
 
 cmd_rollback() {
-  local destino="${2:-}" destino_release="${3:-}" previo="$(head -n 1 "$estado_dir/current" 2>/dev/null || true)"
-  local release_previo="$(head -n 1 "$estado_dir/current-release" 2>/dev/null || true)"
+  local destino="${2:-}" destino_release="${3:-}"
   local causa="" codigo=0
-  local frontend_previo="$(head -n 1 "$estado_dir/frontend-current" 2>/dev/null || true)"
   local estado="No se modificaron los servicios ni los marcadores en este intento."
   intentar_rollback "$1" "$destino_release" || codigo=$?
   if [ "$codigo" = 0 ]; then
-    if [ -n "$frontend_asset_release_id" ] && [ -n "$frontend_previo" ]; then
-      escribir_marcador frontend-previous "$frontend_previo" || {
-        alert "deploy: rollback recupero $destino pero no pudo publicar frontend-previous" \
-          "El servicio corre $destino; revisar los marcadores frontend-current y frontend-previous antes de GC."
-        return 2
-      }
-    fi
-    if [ -n "$release_tag" ] && [ -n "$previo" ] && [ -n "$release_previo" ]; then
-      escribir_marcador previous "$previo" && escribir_marcador previous-release "$release_previo" || {
-        alert "deploy: rollback recupero $destino pero no pudo publicar previous" \
-          "El servicio corre $destino; revisar .deploy/current, previous y sus release markers antes de otro deploy."
-        return 2
-      }
-    fi
     log "rollback: ok, corre $destino"
     return 0
   fi
