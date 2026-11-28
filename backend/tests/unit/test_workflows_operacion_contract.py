@@ -829,9 +829,7 @@ def test_release_descriptor_publica_identidad_sha_y_referencia_por_digest() -> N
     workflow = _yaml(BUILD)
     job = workflow["jobs"]["build"]
     descriptor = next(
-        step
-        for step in job["steps"]
-        if step.get("name") == "Write release descriptor"
+        step for step in job["steps"] if step.get("name") == "Write release descriptor"
     )
     upload = next(
         step
@@ -840,7 +838,7 @@ def test_release_descriptor_publica_identidad_sha_y_referencia_por_digest() -> N
     )
     assert descriptor["env"]["IMAGE_SHA"] == "${{ env.IMAGE_SHA }}"
     assert descriptor["env"]["SERVICE"] == "${{ matrix.service }}"
-    assert "--arg source_sha \"$IMAGE_SHA\"" in descriptor["run"]
+    assert '--arg source_sha "$IMAGE_SHA"' in descriptor["run"]
     assert "gitSha: $source_sha" in descriptor["run"]
     assert "digest: $digest" in descriptor["run"]
     assert '($repository + "@" + $digest)' in descriptor["run"]
