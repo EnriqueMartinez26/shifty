@@ -82,9 +82,7 @@ def test_ci_publica_digest_y_guarda_un_descriptor_unico_por_attempt() -> None:
     assert push.get("id")
     tags = push["with"]["tags"]
     assert "github.run_id" in tags and "github.run_attempt" in tags
-    assert "${{ steps." + push["id"] + ".outputs.digest }}" in str(
-        steps
-    )
+    assert "${{ steps." + push["id"] + ".outputs.digest }}" in str(steps)
     labels = push["with"]["labels"]
     assert "org.opencontainers.image.revision=" in labels
     assert "com.shifty.release-id=" in labels
