@@ -275,3 +275,6 @@ def test_los_atajos_de_operacion_llaman_a_los_scripts_del_host() -> None:
         assert f"bash {script}" in receta, (objetivo, receta)
         assert not corre_en_un_contenedor(receta), (objetivo, receta)
     assert 'APP_VERSION="$(APP_VERSION)"' in " ".join(_receta("deploy"))
+    assert 'DEPLOY_RELEASE_DESCRIPTOR="$(DEPLOY_RELEASE_DESCRIPTOR)"' in " ".join(
+        _receta("deploy")
+    )

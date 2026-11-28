@@ -10,14 +10,18 @@ rollback sin migrar.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
 from tests.unit.host_falso import (
+    BASH,
     REPO_ROOT,
     Host,
     _backup_fresco,
@@ -40,6 +44,22 @@ def host(tmp_path: Path) -> Host:
 def _preparar_deploy(host: Host, actual: str = "v1") -> None:
     (host.repo / ".deploy").mkdir(exist_ok=True)
     (host.repo / ".deploy" / "current").write_text(f"{actual}\n", encoding="utf-8")
+    (host.repo / "nginx").mkdir(exist_ok=True)
+    nginx_conf = host.repo / "nginx" / "nginx.prod.conf"
+    nginx_conf.write_text("server {}\n", encoding="utf-8")
+    (host.repo / "docker-compose.prod.yml").write_text(
+        "services:\n  nginx:\n    image: nginx:1.30.7-alpine\n"
+        "    volumes:\n      - ./nginx/nginx.prod.conf:/etc/nginx/conf.d/default.conf:ro\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (host.repo / ".deploy" / "edge-conf.sha256").write_text(
+        hashlib.sha256(nginx_conf.read_bytes()).hexdigest() + "\n", encoding="utf-8"
+    )
+    # Compatibilidad con edge legacy aplicado por el script previo a U3, que
+    # guardaba la huella pero todavía no el marcador explícito de modo.
+    (host.fake / "edge_mode").write_text("legacy\n", encoding="utf-8")
+    host.env["FAKE_EDGE_DESIRED_MODE"] = "legacy"
     # Las dos replicas de produccion (docker-compose.prod.yml, VPS de 8 GB).
     (host.fake / "backend_ids").write_text(
         "old1\nold2\n", encoding="utf-8", newline="\n"
@@ -542,7 +562,11 @@ def _assert_release_state(host: Host, *, current: str, previous: str) -> None:
     assert (state / "current").read_text(encoding="utf-8").strip() == current
     assert (state / "previous").read_text(encoding="utf-8").strip() == previous
     assert not (state / "lock").exists()
-    assert sorted(path.name for path in state.iterdir()) == ["current", "previous"]
+    assert sorted(path.name for path in state.iterdir()) == [
+        "current",
+        "edge-conf.sha256",
+        "previous",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -654,8 +678,14 @@ def test_manual_rollback_preserves_current_on_failed_atomic_publish(host: Host) 
     assert len(alerts) == 1 and "current" in alerts[0], alerts
     assert "docker compose ps" in alerts[0]
     assert not _hay(host.llamadas(), r"/api/ops/health/ready")
-    assert (host.fake / "backend_ids").read_text().split() == ["new3-v1", "new4-v1"]
-    assert (host.fake / "frontend_ids").read_text().split() == ["front-new2-v1"]
+    backend_ids = (host.fake / "backend_ids").read_text().split()
+    assert len(backend_ids) == 2 and all(
+        re.fullmatch(r"new\d+-v1", container_id) for container_id in backend_ids
+    ), backend_ids
+    frontend_ids = (host.fake / "frontend_ids").read_text().split()
+    assert len(frontend_ids) == 1 and re.fullmatch(
+        r"front-new\d+-v1", frontend_ids[0]
+    ), frontend_ids
     _assert_release_state(host, current="v2", previous="v1")
 
 
@@ -749,8 +779,14 @@ def test_automatic_rollback_accounts_for_marker_changes(
     _assert_release_state(
         host, current="v2" if fail_on == "v1" else "v1", previous="v1"
     )
-    assert (host.fake / "backend_ids").read_text().split() == ["new3-v1", "new4-v1"]
-    assert (host.fake / "frontend_ids").read_text().split() == ["front-new2-v1"]
+    backend_ids = (host.fake / "backend_ids").read_text().split()
+    assert len(backend_ids) == 2 and all(
+        re.fullmatch(r"new\d+-v1", container_id) for container_id in backend_ids
+    ), backend_ids
+    frontend_ids = (host.fake / "frontend_ids").read_text().split()
+    assert len(frontend_ids) == 1 and re.fullmatch(
+        r"front-new\d+-v1", frontend_ids[0]
+    ), frontend_ids
 
 
 def test_automatic_rollback_missing_image_has_one_terminal_alert(host: Host) -> None:
@@ -899,7 +935,7 @@ def test_el_frontend_corre_una_sola_replica_despues_de_cada_deploy(
     assert segundo.returncode == 0, segundo.stderr
     assert _hay(host.llamadas(), r"docker stop -t 35 front-new2-v2$")
     ids = (host.fake / "frontend_ids").read_text().split()
-    assert ids == ["front-new2-v3"], ids
+    assert len(ids) == 1 and re.fullmatch(r"front-new\d+-v3", ids[0]), ids
 
 
 def test_un_frontend_nuevo_que_no_queda_sano_se_descarta_y_hace_rollback(
@@ -937,7 +973,10 @@ def test_un_frontend_nuevo_que_no_queda_sano_se_descarta_y_hace_rollback(
     para_viejo = _indice(llamadas, r"docker stop -t 35 front-old1$")
     assert rondas[0] < descarta < rondas[1] < para_viejo
     assert sum(bool(re.search(r"alembic upgrade", ll)) for ll in llamadas) == 1
-    assert (host.fake / "frontend_ids").read_text().split() == ["front-new2-v1"]
+    frontend_ids = (host.fake / "frontend_ids").read_text().split()
+    assert len(frontend_ids) == 1 and re.fullmatch(
+        r"front-new\d+-v1", frontend_ids[0]
+    ), frontend_ids
     ids = (host.fake / "backend_ids").read_text().split()
     assert ids and all(i.endswith("-v1") for i in ids), ids
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
@@ -1008,10 +1047,44 @@ def test_un_deploy_sin_frontend_en_la_lista_no_lo_toca(host: Host) -> None:
 
 def _preparar_borde(host: Host, conf: str = "server {}\n") -> Path:
     _preparar_deploy(host, actual="v2")
-    (host.repo / "nginx").mkdir()
     archivo = host.repo / "nginx" / "nginx.prod.conf"
     archivo.write_text(conf, encoding="utf-8")
     return archivo
+
+
+def _activar_retencion_borde(host: Host) -> None:
+    asset_store = host.env.get("ASSET_STORE_PATH", "/var/lib/shifty/release-assets")
+    compose = host.repo / "docker-compose.prod.yml"
+    compose.write_text(
+        "services:\n"
+        "  nginx:\n"
+        "    image: nginx:1.30.7-alpine\n"
+        "    # SHI_FTY_ASSETS_RETENTION_V1\n"
+        "    labels:\n      com.shifty.edge-mode: retention-v1\n"
+        "    volumes:\n"
+        "      - ./nginx/nginx.prod.conf:/etc/nginx/conf.d/default.conf:ro\n"
+        "      - ./nginx/certs:/etc/nginx/certs:ro\n"
+        "      - ./nginx/acme:/var/www/acme:ro\n"
+        "      - type: bind\n"
+        f"        source: {asset_store}\n"
+        "        target: /var/www/shifty-assets\n"
+        "        read_only: true\n"
+        "        bind:\n          create_host_path: false\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (host.repo / "nginx" / "nginx.prod.conf").write_text(
+        "# SHI_FTY_ASSETS_RETENTION_V1\n"
+        "server {\n"
+        "  location ^~ /assets/ {\n"
+        "    alias /var/www/shifty-assets/assets/;\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    host.env["FAKE_EDGE_DESIRED_MODE"] = "retention-v1"
+    host.env["FAKE_EDGE_MOUNT_SOURCE"] = asset_store
 
 
 def test_deploy_edge_sin_cambios_solo_recarga(host: Host) -> None:
@@ -1027,6 +1100,171 @@ def test_deploy_edge_sin_cambios_solo_recarga(host: Host) -> None:
     assert not _hay(llamadas, r"--force-recreate")
     assert _hay(llamadas, r"compose exec -T nginx nginx -t")
     assert _hay(llamadas, r"compose exec -T nginx nginx -s reload")
+
+
+def _importar_release_assets(
+    store: Path, source: Path, source_sha: str, image_id: str
+) -> str:
+    oci_ref = f"ghcr.io/enriquemartinez26/shifty-frontend@{image_id}"
+    bash = BASH or shutil.which("bash")
+    assert bash is not None, "bash is required for release asset integration tests"
+    resultado = subprocess.run(
+        [
+            bash,
+            str(REPO_ROOT / "scripts" / "release-assets.sh"),
+            "import-build",
+            store.as_posix(),
+            source_sha,
+            image_id,
+            oci_ref,
+            source.as_posix(),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert resultado.returncode == 0, resultado.stderr
+    assert isinstance(resultado.stdout, str)
+    return resultado.stdout.strip()
+
+
+def _preparar_asset_store_borde(host: Host, store: Path) -> tuple[str, str, str]:
+    current_source = host.fake / "assets-current"
+    previous_source = host.fake / "assets-previous"
+    current_source.mkdir()
+    previous_source.mkdir()
+    current_asset = "app.0123456789abcdef.js"
+    previous_asset = "app.fedcba9876543210.js"
+    (current_source / current_asset).write_text(
+        "window.release='current';\n", encoding="utf-8"
+    )
+    (previous_source / previous_asset).write_text(
+        "window.release='previous';\n", encoding="utf-8"
+    )
+    current_release = _importar_release_assets(
+        store, current_source, "a" * 40, "sha256:" + "c" * 64
+    )
+    previous_release = _importar_release_assets(
+        store, previous_source, "b" * 40, "sha256:" + "d" * 64
+    )
+    state = host.repo / ".deploy"
+    (state / "frontend-current").write_text(current_release + "\n", encoding="utf-8")
+    (state / "frontend-previous").write_text(previous_release + "\n", encoding="utf-8")
+    (state / "previous").write_text("v1\n", encoding="utf-8")
+    host.env["ASSET_STORE_PATH"] = store.as_posix()
+    return current_asset, current_release, previous_release
+
+
+@pytest.mark.parametrize(
+    ("copy_store", "corrupt_copy", "should_recreate"),
+    [(False, False, False), (True, True, False), (True, False, True)],
+    ids=["missing-copy", "incomplete-copy", "verified-copy"],
+)
+def test_deploy_edge_requiere_copia_verificada_antes_de_cambiar_store(
+    host: Host, copy_store: bool, corrupt_copy: bool, should_recreate: bool
+) -> None:
+    _preparar_borde(host)
+    old_store = host.raiz / "asset-store-old"
+    new_store = host.raiz / "asset-store-new"
+    current_asset, _, _ = _preparar_asset_store_borde(host, old_store)
+    _activar_retencion_borde(host)
+    inicial = host.correr("deploy.sh", "edge", **_BASE_DEPLOY)
+    assert inicial.returncode == 0, inicial.stderr
+    huella_antes = (host.repo / ".deploy" / "edge-conf.sha256").read_text(
+        encoding="utf-8"
+    )
+
+    if copy_store:
+        shutil.copytree(old_store, new_store)
+    if corrupt_copy:
+        copied_asset = new_store / "assets" / current_asset
+        copied_asset.chmod(0o644)
+        copied_asset.unlink()
+    host.env["ASSET_STORE_PATH"] = new_store.as_posix()
+    (host.fake / "calls").unlink()
+    resultado = host.correr("deploy.sh", "edge", **_BASE_DEPLOY)
+
+    assert (resultado.returncode == 0) is should_recreate, resultado.stderr
+    llamadas = host.llamadas()
+    if should_recreate:
+        assert _hay(llamadas, r"--force-recreate .*nginx$")
+        assert (host.fake / "edge_mount_source").read_text(
+            encoding="utf-8"
+        ).strip() == (new_store.resolve().as_posix())
+        assert _hay(llamadas, r"nginx -s reload")
+    else:
+        assert (
+            "manifest" in resultado.stderr.lower()
+            or "asset store" in resultado.stderr.lower()
+        )
+        assert not _hay(llamadas, r"--force-recreate .*nginx$")
+        assert (host.repo / ".deploy" / "edge-conf.sha256").read_text(
+            encoding="utf-8"
+        ) == huella_antes
+        assert (host.fake / "edge_mount_source").read_text(
+            encoding="utf-8"
+        ).strip() == (old_store.resolve().as_posix())
+        current_before = (host.repo / ".deploy" / "current").read_text(encoding="utf-8")
+        previous_before = (host.repo / ".deploy" / "previous").read_text(
+            encoding="utf-8"
+        )
+        deploy = host.correr("deploy.sh", "deploy", APP_VERSION="v3", **_BASE_DEPLOY)
+        assert deploy.returncode != 0
+        assert not _hay(host.llamadas(), r"alembic upgrade")
+        rollback = host.correr("deploy.sh", "rollback", **_BASE_DEPLOY)
+        assert rollback.returncode != 0
+        assert (host.repo / ".deploy" / "current").read_text(
+            encoding="utf-8"
+        ) == current_before
+        assert (host.repo / ".deploy" / "previous").read_text(
+            encoding="utf-8"
+        ) == previous_before
+
+
+def test_deploy_edge_rechaza_asset_store_distinto_entre_scripts_y_compose(
+    host: Host,
+) -> None:
+    _preparar_borde(host)
+    store = host.raiz / "asset-store"
+    _preparar_asset_store_borde(host, store)
+    _activar_retencion_borde(host)
+    inicial = host.correr("deploy.sh", "edge", **_BASE_DEPLOY)
+    assert inicial.returncode == 0, inicial.stderr
+
+    host.env["FAKE_COMPOSE_ASSET_STORE_PATH"] = "/var/lib/shifty/compose-only-assets"
+    (host.fake / "calls").unlink()
+    resultado = host.correr("deploy.sh", "edge", **_BASE_DEPLOY)
+
+    assert resultado.returncode != 0
+    assert "no coincide" in resultado.stderr.lower()
+    assert not _hay(host.llamadas(), r"--force-recreate .*nginx$")
+    assert (host.fake / "edge_mount_source").read_text(encoding="utf-8").strip() == (
+        store.resolve().as_posix()
+    )
+
+
+def test_deploy_edge_usa_la_imagen_del_servicio_y_no_la_de_su_dependencia(
+    host: Host,
+) -> None:
+    _preparar_borde(host)
+    imagen_edge = "ghcr.io/enriquemartinez26/shifty-nginx:edge-test"
+
+    resultado = host.correr(
+        "deploy.sh",
+        "edge",
+        FAKE_CONFIG_IMAGES_DEPENDENCY_FIRST="1",
+        FAKE_NGINX_IMAGE=imagen_edge,
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode == 0, resultado.stderr
+    llamadas = host.llamadas()
+    assert _hay(llamadas, r"docker compose config --format json$")
+    assert _hay(
+        llamadas,
+        rf"docker image inspect -f \{{\{{\.Id\}}\}} {re.escape(imagen_edge)}$",
+    )
+    assert not _hay(llamadas, r"docker image inspect .*shifty-backend")
 
 
 def test_deploy_edge_recrea_si_cambio_la_config(host: Host) -> None:
@@ -1113,6 +1351,549 @@ def test_deploy_edge_sin_cambios_no_levanta_el_contenedor_de_prueba(host: Host) 
 
     assert resultado.returncode == 0, resultado.stderr
     assert not _hay(host.llamadas(), _NGINX_T_EFIMERO)
+
+
+def test_deploy_frena_si_el_estado_deseado_del_edge_no_fue_aplicado(host: Host) -> None:
+    _preparar_deploy(host, actual="v1")
+    (host.repo / "nginx" / "nginx.prod.conf").write_text(
+        "server { # cambio aun no aplicado\n}\n", encoding="utf-8"
+    )
+    (host.fake / "calls").unlink(missing_ok=True)
+
+    result = host.correr("deploy.sh", "deploy", APP_VERSION="v2", **_BASE_DEPLOY)
+
+    assert result.returncode != 0
+    assert "edge" in result.stdout.lower() + result.stderr.lower()
+    assert not _hay(host.llamadas(), r"compose (pull|run|up)")
+    assert (host.repo / ".deploy" / "current").read_text(encoding="utf-8") == "v1\n"
+
+
+def test_edge_repara_retorno_a_configuracion_legacy_y_luego_admite_deploy(
+    host: Host,
+) -> None:
+    archivo = _preparar_borde(host)
+    (host.fake / "edge_mode").write_text("retention-v1\n", encoding="utf-8")
+    (host.repo / ".deploy" / "edge-mode").write_text("retention-v1\n", encoding="utf-8")
+    (host.repo / ".deploy" / "edge-conf.sha256").write_text(
+        "0" * 64 + "\n", encoding="utf-8"
+    )
+    (host.fake / "calls").unlink(missing_ok=True)
+
+    edge = host.correr("deploy.sh", "edge", **_BASE_DEPLOY)
+
+    assert edge.returncode == 0, edge.stderr
+    assert _hay(host.llamadas(), r"--force-recreate .*nginx$")
+    assert (host.fake / "edge_mode").read_text(encoding="utf-8") == "legacy\n"
+    assert (host.repo / ".deploy" / "edge-mode").read_text(encoding="utf-8") == (
+        "legacy-v1\n"
+    )
+    assert (host.repo / ".deploy" / "edge-conf.sha256").read_text(
+        encoding="utf-8"
+    ) == hashlib.sha256(archivo.read_bytes()).hexdigest() + "\n"
+
+    deploy = host.correr("deploy.sh", "deploy", APP_VERSION="v3", **_BASE_DEPLOY)
+
+    assert deploy.returncode == 0, deploy.stderr
+
+
+def test_primer_deploy_admite_borde_retention_preiniciado_sin_marcadores(
+    host: Host,
+) -> None:
+    _preparar_borde(host)
+    _activar_retencion_borde(host)
+    state = host.repo / ".deploy"
+    for marker in (
+        "current",
+        "previous",
+        "current-release",
+        "previous-release",
+        "frontend-current",
+        "frontend-previous",
+        "edge-conf.sha256",
+        "edge-mode",
+    ):
+        (state / marker).unlink(missing_ok=True)
+    (host.fake / "backend_ids").unlink(missing_ok=True)
+    (host.fake / "frontend_ids").unlink(missing_ok=True)
+    (host.fake / "edge_mode").write_text("retention-v1\n", encoding="utf-8")
+
+    deploy = host.correr("deploy.sh", "deploy", APP_VERSION="v1", **_BASE_DEPLOY)
+
+    assert deploy.returncode == 0, deploy.stderr
+    assert (state / "current").read_text(encoding="utf-8").strip() == "v1"
+    assert not (state / "edge-mode").exists()
+
+    edge = host.correr("deploy.sh", "edge", APP_VERSION="v1", **_BASE_DEPLOY)
+
+    assert edge.returncode == 0, edge.stderr
+    assert (state / "edge-mode").read_text(encoding="utf-8") == "retention-v1\n"
+    assert (state / "edge-conf.sha256").is_file()
+
+
+def test_primer_deploy_frena_si_el_borde_preiniciado_no_coincide(host: Host) -> None:
+    _preparar_borde(host)
+    _activar_retencion_borde(host)
+    state = host.repo / ".deploy"
+    for marker in (
+        "current",
+        "previous",
+        "current-release",
+        "previous-release",
+        "frontend-current",
+        "frontend-previous",
+        "edge-conf.sha256",
+        "edge-mode",
+    ):
+        (state / marker).unlink(missing_ok=True)
+    (host.fake / "backend_ids").unlink(missing_ok=True)
+    (host.fake / "frontend_ids").unlink(missing_ok=True)
+    (host.fake / "edge_mode").write_text("legacy\n", encoding="utf-8")
+
+    result = host.correr("deploy.sh", "deploy", APP_VERSION="v1", **_BASE_DEPLOY)
+
+    assert result.returncode != 0
+    assert "inconsistente" in result.stdout.lower() + result.stderr.lower()
+    assert not _hay(host.llamadas(), r"compose (pull|run|up)")
+    assert not (state / "current").exists()
+
+
+def test_edge_activa_retencion_solo_con_pareja_completa_y_la_valida_para_deploy(
+    host: Host,
+) -> None:
+    _preparar_borde(host)
+    _preparar_asset_store_borde(host, host.raiz / "asset-store")
+    _activar_retencion_borde(host)
+    (host.fake / "calls").unlink(missing_ok=True)
+
+    edge = host.correr("deploy.sh", "edge", **_BASE_DEPLOY)
+
+    assert edge.returncode == 0, edge.stderr
+    assert (host.fake / "edge_mode").read_text(encoding="utf-8") == "retention-v1\n"
+    assert (host.repo / ".deploy" / "edge-mode").read_text(encoding="utf-8") == (
+        "retention-v1\n"
+    )
+
+    deploy = host.correr("deploy.sh", "deploy", APP_VERSION="v3", **_BASE_DEPLOY)
+
+    assert deploy.returncode == 0, deploy.stderr
+
+
+def test_deploy_rechaza_descriptor_de_otra_fuente_antes_de_tocar_el_host(
+    host: Host,
+) -> None:
+    source_sha = "a" * 40
+    descriptor_sha = "b" * 40
+    _preparar_deploy(host, actual=source_sha)
+    descriptor = host.repo / "release.env"
+    descriptor.write_text(
+        "format=shifty-release-v1\n"
+        "source_sha=" + descriptor_sha + "\n"
+        "run_id=123\nrun_attempt=1\n"
+        "release_tag=sha-" + descriptor_sha + "-123-1\n"
+        "backend_digest=sha256:" + "1" * 64 + "\n"
+        "frontend_digest=sha256:" + "2" * 64 + "\n"
+        "nginx_digest=sha256:" + "3" * 64 + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    previous = host.repo / ".deploy" / "previous"
+    current = host.repo / ".deploy" / "current"
+    current_before = current.read_text(encoding="utf-8")
+    assert not previous.exists()
+
+    result = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=source_sha,
+        DEPLOY_RELEASE_DESCRIPTOR=descriptor.as_posix(),
+        **_BASE_DEPLOY,
+    )
+
+    assert result.returncode != 0
+    assert "source_sha" in result.stderr + result.stdout
+    assert not _hay(host.llamadas(), r"compose pull")
+    assert not _hay(host.llamadas(), r"alembic upgrade")
+    assert current.read_text(encoding="utf-8") == current_before
+    assert not previous.exists()
+
+
+def test_deploy_registra_ids_y_digests_inmutables_del_release(host: Host) -> None:
+    source_sha = "a" * 40
+    release_tag = f"sha-{source_sha}-123-1"
+    backend_digest = "sha256:" + "1" * 64
+    frontend_digest = "sha256:" + "2" * 64
+    nginx_digest = "sha256:" + "3" * 64
+    _preparar_deploy(host, actual=source_sha)
+    (host.repo / ".deploy" / "current").unlink()
+    descriptor = host.repo / "release.env"
+    descriptor.write_text(
+        "format=shifty-release-v1\n"
+        f"source_sha={source_sha}\nrun_id=123\nrun_attempt=1\n"
+        f"release_tag={release_tag}\nbackend_digest={backend_digest}\n"
+        f"frontend_digest={frontend_digest}\nnginx_digest={nginx_digest}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    host.env.update(FAKE_SOURCE_SHA=source_sha, FAKE_RELEASE_TAG=release_tag)
+    asset_source = host.fake / "frontend-assets"
+    asset_source.mkdir()
+    (asset_source / "app.0123456789abcdef.js").write_text(
+        "window.release = 'v1';\n", encoding="utf-8"
+    )
+    host.env.update(
+        ASSET_STORE_PATH=(host.raiz / "release-assets").as_posix(),
+        FAKE_ASSET_SOURCE=asset_source.as_posix(),
+    )
+
+    result = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=source_sha,
+        DEPLOY_RELEASE_DESCRIPTOR=descriptor.as_posix(),
+        DEPLOY_SKIP_QUALITY_CHECK="1",
+        **_BASE_DEPLOY,
+    )
+
+    assert result.returncode == 0, result.stderr
+    calls = host.llamadas()
+    assert _hay(calls, re.escape(f"shifty-backend@{backend_digest}"))
+    assert _hay(calls, re.escape(f"shifty-frontend@{frontend_digest}"))
+    assert not _hay(calls, re.escape(f"shifty-backend:{source_sha}"))
+    assert (host.repo / ".deploy" / "current").read_text(encoding="utf-8") == (
+        source_sha + "\n"
+    )
+    assert (host.repo / ".deploy" / "current-release").read_text(
+        encoding="utf-8"
+    ) == release_tag + "\n"
+    record = (host.repo / ".deploy" / "releases" / f"{release_tag}.env").read_text(
+        encoding="utf-8"
+    )
+    assert f"backend_digest={backend_digest}\n" in record
+    assert f"frontend_digest={frontend_digest}\n" in record
+    assert "backend_image_id=sha256:" in record
+    assert "frontend_image_id=sha256:" in record
+    asset_release_id = (
+        "build-"
+        + hashlib.sha256(
+            f"{source_sha}\nsha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"
+            f"ghcr.io/enriquemartinez26/shifty-frontend@{frontend_digest}\n".encode()
+        ).hexdigest()
+    )
+    assert f"frontend_asset_release_id={asset_release_id}\n" in record
+    assert (host.repo / ".deploy" / "frontend-current").read_text(encoding="utf-8") == (
+        asset_release_id + "\n"
+    )
+    assert (host.repo / ".env").read_text(encoding="utf-8").count(
+        "NGINX_IMAGE_REF="
+    ) == 1
+    assert (
+        f"BACKEND_IMAGE_REF=ghcr.io/enriquemartinez26/shifty-backend@{backend_digest}"
+        in (host.repo / ".env").read_text(encoding="utf-8")
+    )
+    env = (host.repo / ".env").read_text(encoding="utf-8")
+    assert (
+        f"FRONTEND_IMAGE_REF=ghcr.io/enriquemartinez26/shifty-frontend@{frontend_digest}"
+        in env
+    )
+    assert (
+        f"NGINX_IMAGE_REF=ghcr.io/enriquemartinez26/shifty-nginx@{nginx_digest}" in env
+    )
+    assert (
+        "COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml:docker-compose.release.yml"
+        in env
+    )
+
+
+@pytest.mark.parametrize("nginx_digest_available", [True, False])
+def test_republicacion_mismo_sha_preserva_la_identidad_local_anterior(
+    host: Host, nginx_digest_available: bool
+) -> None:
+    source_sha = "a" * 40
+    release_tag = f"sha-{source_sha}-456-2"
+    backend_digest = "sha256:" + "5" * 64
+    frontend_digest = "sha256:" + "6" * 64
+    nginx_digest = "sha256:" + "7" * 64
+    backend_id = "sha256:" + "c" * 64
+    frontend_id = "sha256:" + "d" * 64
+    nginx_id = "sha256:" + "e" * 64
+    _preparar_deploy(host, actual=source_sha)
+    descriptor = host.repo / "release.env"
+    descriptor.write_text(
+        "format=shifty-release-v1\n"
+        f"source_sha={source_sha}\nrun_id=456\nrun_attempt=2\n"
+        f"release_tag={release_tag}\nbackend_digest={backend_digest}\n"
+        f"frontend_digest={frontend_digest}\nnginx_digest={nginx_digest}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    asset_source = host.fake / "frontend-assets"
+    asset_source.mkdir()
+    (asset_source / "app.0123456789abcdef.js").write_text(
+        "window.release = 'same-assets';\n", encoding="utf-8"
+    )
+    old_backend_ref = f"ghcr.io/enriquemartinez26/shifty-backend@sha256:{'1' * 64}"
+    old_frontend_ref = f"ghcr.io/enriquemartinez26/shifty-frontend@sha256:{'2' * 64}"
+    old_nginx_digest = "sha256:" + "8" * 64
+    old_nginx_ref = f"ghcr.io/enriquemartinez26/shifty-nginx@{old_nginx_digest}"
+    host.env.update(
+        FAKE_SOURCE_SHA=source_sha,
+        FAKE_RELEASE_TAG=release_tag,
+        FAKE_RUNNING_VERSION=source_sha,
+        FAKE_RUNNING_BACKEND_IMAGE_ID=backend_id,
+        FAKE_RUNNING_FRONTEND_IMAGE_ID=frontend_id,
+        FAKE_RUNNING_NGINX_IMAGE_ID=nginx_id,
+        FAKE_BACKEND_REPO_DIGESTS=old_backend_ref,
+        FAKE_FRONTEND_REPO_DIGESTS=old_frontend_ref,
+        FAKE_NGINX_REPO_DIGESTS=old_nginx_ref if nginx_digest_available else "",
+        FAKE_BOOTSTRAP_BACKEND_REF=old_backend_ref,
+        FAKE_BOOTSTRAP_FRONTEND_REF=old_frontend_ref,
+        FAKE_ASSET_SOURCE=asset_source.as_posix(),
+        ASSET_STORE_PATH=(host.raiz / "release-assets").as_posix(),
+    )
+
+    result = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=source_sha,
+        DEPLOY_RELEASE_DESCRIPTOR=descriptor.as_posix(),
+        DEPLOY_SKIP_QUALITY_CHECK="1",
+        **_BASE_DEPLOY,
+    )
+
+    if not nginx_digest_available:
+        assert result.returncode != 0
+        assert "no conserva un RepoDigest OCI inmutable" in result.stderr
+        assert not _hay(host.llamadas(), r"alembic upgrade")
+        assert not _hay(host.llamadas(), r"compose up .*backend")
+        assert (host.repo / ".deploy" / "current").read_text(encoding="utf-8") == (
+            source_sha + "\n"
+        )
+        assert not (host.repo / ".deploy" / "previous-release").exists()
+        return
+
+    assert result.returncode == 0, result.stderr
+    previous_release = (
+        (host.repo / ".deploy" / "previous-release").read_text(encoding="utf-8").strip()
+    )
+    assert previous_release.startswith(f"bootstrap-{source_sha}-")
+    record = (host.repo / ".deploy" / "releases" / f"{previous_release}.env").read_text(
+        encoding="utf-8"
+    )
+    assert f"backend_digest={old_backend_ref.rsplit('@', 1)[1]}\n" in record
+    assert f"frontend_digest={old_frontend_ref.rsplit('@', 1)[1]}\n" in record
+    assert f"nginx_digest={old_nginx_digest}\n" in record
+    assert f"nginx_image_ref={old_nginx_ref}\n" in record
+    assert f"backend_image_id={backend_id}\n" in record
+    assert f"frontend_image_id={frontend_id}\n" in record
+    assert (
+        f"NGINX_IMAGE_REF=ghcr.io/enriquemartinez26/shifty-nginx@{nginx_digest}\n"
+        in (host.repo / ".env").read_text(encoding="utf-8")
+    )
+    assert (host.repo / ".deploy" / "frontend-previous").exists()
+    assert _hay(host.llamadas(), re.escape(old_backend_ref))
+    assert _hay(host.llamadas(), re.escape(old_frontend_ref))
+
+    calls_before_rollback = len(host.llamadas())
+    host.env["FAKE_MISSING_TAG"] = source_sha
+    rollback = host.correr("deploy.sh", "rollback", **_BASE_DEPLOY)
+
+    assert rollback.returncode == 0, rollback.stderr
+    rollback_calls = host.llamadas()[calls_before_rollback:]
+    assert _hay(rollback_calls, re.escape(old_backend_ref))
+    assert _hay(rollback_calls, re.escape(old_frontend_ref))
+    nginx_refs = (
+        (host.fake / "compose_nginx_refs").read_text(encoding="utf-8").splitlines()
+    )
+    assert nginx_refs[-1] == old_nginx_ref
+    assert f"NGINX_IMAGE_REF={old_nginx_ref}\n" in (host.repo / ".env").read_text(
+        encoding="utf-8"
+    )
+    assert not _hay(rollback_calls, re.escape(f"shifty-backend:{source_sha}"))
+    assert not _hay(rollback_calls, r"alembic upgrade")
+    assert (host.repo / ".deploy" / "current-release").read_text(
+        encoding="utf-8"
+    ).strip() == previous_release
+
+
+def test_bootstrap_con_nginx_oficial_legacy_persiste_su_digest_real(host: Host) -> None:
+    source_sha = "a" * 40
+    release_tag = f"sha-{source_sha}-901-1"
+    backend_digest = "sha256:" + "5" * 64
+    frontend_digest = "sha256:" + "6" * 64
+    nginx_digest = "sha256:" + "7" * 64
+    backend_id = "sha256:" + "c" * 64
+    frontend_id = "sha256:" + "d" * 64
+    nginx_id = "sha256:" + "e" * 64
+    _preparar_deploy(host, actual=source_sha)
+    descriptor = host.repo / "release.env"
+    descriptor.write_text(
+        "format=shifty-release-v1\n"
+        f"source_sha={source_sha}\nrun_id=901\nrun_attempt=1\n"
+        f"release_tag={release_tag}\nbackend_digest={backend_digest}\n"
+        f"frontend_digest={frontend_digest}\nnginx_digest={nginx_digest}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    asset_source = host.fake / "frontend-assets"
+    asset_source.mkdir()
+    (asset_source / "app.0123456789abcdef.js").write_text(
+        "window.release = 'legacy';\n", encoding="utf-8"
+    )
+    old_backend_ref = f"ghcr.io/enriquemartinez26/shifty-backend@sha256:{'1' * 64}"
+    old_frontend_ref = f"ghcr.io/enriquemartinez26/shifty-frontend@sha256:{'2' * 64}"
+    old_nginx_ref = f"nginx@sha256:{'8' * 64}"
+    host.env.update(
+        FAKE_SOURCE_SHA=source_sha,
+        FAKE_RELEASE_TAG=release_tag,
+        FAKE_RUNNING_VERSION=source_sha,
+        FAKE_RUNNING_NGINX_CONFIG_IMAGE="nginx:1.30.7-alpine",
+        FAKE_RUNNING_BACKEND_IMAGE_ID=backend_id,
+        FAKE_RUNNING_FRONTEND_IMAGE_ID=frontend_id,
+        FAKE_RUNNING_NGINX_IMAGE_ID=nginx_id,
+        FAKE_BACKEND_REPO_DIGESTS=old_backend_ref,
+        FAKE_FRONTEND_REPO_DIGESTS=old_frontend_ref,
+        FAKE_NGINX_REPO_DIGESTS=old_nginx_ref,
+        FAKE_BOOTSTRAP_BACKEND_REF=old_backend_ref,
+        FAKE_BOOTSTRAP_FRONTEND_REF=old_frontend_ref,
+        FAKE_ASSET_SOURCE=asset_source.as_posix(),
+        ASSET_STORE_PATH=(host.raiz / "release-assets").as_posix(),
+    )
+
+    result = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=source_sha,
+        DEPLOY_RELEASE_DESCRIPTOR=descriptor.as_posix(),
+        DEPLOY_SKIP_QUALITY_CHECK="1",
+        **_BASE_DEPLOY,
+    )
+
+    assert result.returncode == 0, result.stderr
+    previous_release = (
+        (host.repo / ".deploy" / "previous-release").read_text(encoding="utf-8").strip()
+    )
+    record = (host.repo / ".deploy" / "releases" / f"{previous_release}.env").read_text(
+        encoding="utf-8"
+    )
+    assert f"nginx_image_ref={old_nginx_ref}\n" in record
+    assert f"nginx_digest={old_nginx_ref.rsplit('@', 1)[1]}\n" in record
+
+    host.env["FAKE_MISSING_TAG"] = source_sha
+    rollback = host.correr("deploy.sh", "rollback", **_BASE_DEPLOY)
+
+    assert rollback.returncode == 0, rollback.stderr
+    nginx_refs = (
+        (host.fake / "compose_nginx_refs").read_text(encoding="utf-8").splitlines()
+    )
+    assert nginx_refs[-1] == old_nginx_ref
+    assert f"NGINX_IMAGE_REF={old_nginx_ref}\n" in (host.repo / ".env").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_mismo_sha_con_assets_distintos_falla_sin_sobrescribir_ni_migrar(
+    host: Host,
+) -> None:
+    source_sha = "a" * 40
+    release_tag = f"sha-{source_sha}-789-1"
+    backend_digest = "sha256:" + "5" * 64
+    frontend_digest = "sha256:" + "6" * 64
+    nginx_digest = "sha256:" + "7" * 64
+    backend_id = "sha256:" + "c" * 64
+    frontend_id = "sha256:" + "d" * 64
+    nginx_id = "sha256:" + "e" * 64
+    _preparar_deploy(host, actual=source_sha)
+    descriptor = host.repo / "release.env"
+    descriptor.write_text(
+        "format=shifty-release-v1\n"
+        f"source_sha={source_sha}\nrun_id=789\nrun_attempt=1\n"
+        f"release_tag={release_tag}\nbackend_digest={backend_digest}\n"
+        f"frontend_digest={frontend_digest}\nnginx_digest={nginx_digest}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    old_assets = host.fake / "old-assets"
+    new_assets = host.fake / "new-assets"
+    old_assets.mkdir()
+    new_assets.mkdir()
+    asset_name = "app.0123456789abcdef.js"
+    (old_assets / asset_name).write_text("window.release = 'old';\n", encoding="utf-8")
+    (new_assets / asset_name).write_text("window.release = 'new';\n", encoding="utf-8")
+    old_backend_ref = f"ghcr.io/enriquemartinez26/shifty-backend@sha256:{'1' * 64}"
+    old_frontend_ref = f"ghcr.io/enriquemartinez26/shifty-frontend@sha256:{'2' * 64}"
+    old_nginx_ref = f"ghcr.io/enriquemartinez26/shifty-nginx@sha256:{'8' * 64}"
+    host.env.update(
+        FAKE_SOURCE_SHA=source_sha,
+        FAKE_RELEASE_TAG=release_tag,
+        FAKE_RUNNING_VERSION=source_sha,
+        FAKE_RUNNING_BACKEND_IMAGE_ID=backend_id,
+        FAKE_RUNNING_FRONTEND_IMAGE_ID=frontend_id,
+        FAKE_RUNNING_NGINX_IMAGE_ID=nginx_id,
+        FAKE_BACKEND_REPO_DIGESTS=old_backend_ref,
+        FAKE_FRONTEND_REPO_DIGESTS=old_frontend_ref,
+        FAKE_NGINX_REPO_DIGESTS=old_nginx_ref,
+        FAKE_BOOTSTRAP_BACKEND_REF=old_backend_ref,
+        FAKE_BOOTSTRAP_FRONTEND_REF=old_frontend_ref,
+        FAKE_ASSET_SOURCE_BOOTSTRAP=old_assets.as_posix(),
+        FAKE_ASSET_SOURCE=new_assets.as_posix(),
+        ASSET_STORE_PATH=(host.raiz / "release-assets").as_posix(),
+    )
+
+    result = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=source_sha,
+        DEPLOY_RELEASE_DESCRIPTOR=descriptor.as_posix(),
+        DEPLOY_SKIP_QUALITY_CHECK="1",
+        **_BASE_DEPLOY,
+    )
+
+    assert result.returncode != 0
+    assert "assets" in result.stderr.lower()
+    calls = host.llamadas()
+    assert not _hay(calls, r"alembic upgrade")
+    assert not _hay(calls, r"compose up")
+    current_release = (
+        (host.repo / ".deploy" / "current-release").read_text(encoding="utf-8").strip()
+    )
+    assert current_release.startswith(f"bootstrap-{source_sha}-")
+    asset_release = (
+        (host.repo / ".deploy" / "frontend-current").read_text(encoding="utf-8").strip()
+    )
+    asset_path = host.raiz / "release-assets" / "assets" / asset_name
+    manifest_path = (
+        host.raiz / "release-assets" / ".manifests" / f"{asset_release}.manifest"
+    )
+    assert asset_path.read_text(encoding="utf-8") == "window.release = 'old';\n"
+    assert (host.repo / ".deploy" / "current").read_text(
+        encoding="utf-8"
+    ).strip() == source_sha
+    assert not (host.repo / ".deploy" / "previous").exists()
+    assert manifest_path.is_file()
+    manifest = manifest_path.read_text(encoding="utf-8")
+    assert manifest.startswith("shifty-assets-v2\n")
+    assert f"release={asset_release}\n" in manifest
+    assert f"image={frontend_id}\n" in manifest
+    assert hashlib.sha256(asset_path.read_bytes()).hexdigest() in manifest
+
+
+def test_edge_falla_cerrado_si_solo_un_archivo_declara_retencion(
+    host: Host,
+) -> None:
+    archivo = _preparar_borde(host)
+    archivo.write_text(
+        "# SHI_FTY_ASSETS_RETENTION_V1\nserver { listen 443; }\n",
+        encoding="utf-8",
+    )
+    (host.fake / "calls").unlink(missing_ok=True)
+
+    result = host.correr("deploy.sh", "edge", **_BASE_DEPLOY)
+
+    assert result.returncode != 0
+    assert "inconsistente" in result.stdout.lower() + result.stderr.lower()
+    assert not _hay(host.llamadas(), r"--force-recreate")
+    assert not _hay(host.llamadas(), r"nginx -s reload")
+    assert not (host.repo / ".deploy" / "edge-mode").exists()
 
 
 # --- ronda final: BACKUP_DIR, huerfanos y alarmas de RabbitMQ -----------------
@@ -1331,6 +2112,138 @@ def test_la_migracion_no_pasa_flags_que_compose_run_rechaza(host: Host) -> None:
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
 
+def _release_descriptor(host: Host, source_sha: str = SHA) -> dict[str, str]:
+    run_id = "987654"
+    run_attempt = "1"
+    release_tag = f"sha-{source_sha}-{run_id}-{run_attempt}"
+    descriptor = host.repo / "release.env"
+    descriptor.write_text(
+        "format=shifty-release-v1\n"
+        f"source_sha={source_sha}\nrun_id={run_id}\nrun_attempt={run_attempt}\n"
+        f"release_tag={release_tag}\n"
+        f"backend_digest=sha256:{'1' * 64}\n"
+        f"frontend_digest=sha256:{'2' * 64}\n"
+        f"nginx_digest=sha256:{'3' * 64}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    asset_source = host.fake / "frontend-assets"
+    asset_source.mkdir(exist_ok=True)
+    (asset_source / "app.0123456789abcdef.js").write_text(
+        "window.release = 'quality-fixture';\n", encoding="utf-8"
+    )
+    host.env.update(
+        FAKE_SOURCE_SHA=source_sha,
+        FAKE_RELEASE_TAG=release_tag,
+        FAKE_ASSET_SOURCE=asset_source.as_posix(),
+        ASSET_STORE_PATH=(host.raiz / "release-assets").as_posix(),
+    )
+    return {"DEPLOY_RELEASE_DESCRIPTOR": descriptor.as_posix()}
+
+
+def test_rollback_conserva_el_destino_inmutable_y_no_hace_toggle(host: Host) -> None:
+    source_v1 = "a" * 40
+    source_v2 = "b" * 40
+    _preparar_deploy(host, actual=source_v1)
+    (host.repo / ".deploy" / "current").unlink()
+
+    deploy_v1 = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=source_v1,
+        **_release_descriptor(host, source_v1),
+        DEPLOY_SKIP_QUALITY_CHECK="1",
+        **_BASE_DEPLOY,
+    )
+    assert deploy_v1.returncode == 0, deploy_v1.stderr
+    release_v1 = (
+        (host.repo / ".deploy" / "current-release").read_text(encoding="utf-8").strip()
+    )
+    assets_v1 = (
+        (host.repo / ".deploy" / "frontend-current").read_text(encoding="utf-8").strip()
+    )
+
+    deploy_v2 = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=source_v2,
+        **_release_descriptor(host, source_v2),
+        DEPLOY_SKIP_QUALITY_CHECK="1",
+        **_BASE_DEPLOY,
+    )
+    assert deploy_v2.returncode == 0, deploy_v2.stderr
+    release_v2 = (
+        (host.repo / ".deploy" / "current-release").read_text(encoding="utf-8").strip()
+    )
+    assets_v2 = (
+        (host.repo / ".deploy" / "frontend-current").read_text(encoding="utf-8").strip()
+    )
+    assert (host.repo / ".deploy" / "previous").read_text(
+        encoding="utf-8"
+    ).strip() == source_v1
+    assert (host.repo / ".deploy" / "previous-release").read_text(
+        encoding="utf-8"
+    ).strip() == release_v1
+    assert (host.repo / ".deploy" / "frontend-previous").read_text(
+        encoding="utf-8"
+    ).strip() == assets_v1
+
+    rollback = host.correr("deploy.sh", "rollback", **_BASE_DEPLOY)
+
+    assert rollback.returncode == 0, rollback.stderr
+    assert (host.repo / ".deploy" / "current").read_text(
+        encoding="utf-8"
+    ).strip() == source_v1
+    assert (host.repo / ".deploy" / "previous").read_text(
+        encoding="utf-8"
+    ).strip() == source_v1
+    assert (host.repo / ".deploy" / "current-release").read_text(
+        encoding="utf-8"
+    ).strip() == release_v1
+    assert (host.repo / ".deploy" / "previous-release").read_text(
+        encoding="utf-8"
+    ).strip() == release_v1
+    assert (host.repo / ".deploy" / "frontend-current").read_text(
+        encoding="utf-8"
+    ).strip() == assets_v1
+    assert (host.repo / ".deploy" / "frontend-previous").read_text(
+        encoding="utf-8"
+    ).strip() == assets_v1
+
+    rollback_again = host.correr("deploy.sh", "rollback", **_BASE_DEPLOY)
+
+    assert rollback_again.returncode == 0, rollback_again.stderr
+    assert (host.repo / ".deploy" / "current").read_text(
+        encoding="utf-8"
+    ).strip() == source_v1
+    assert (host.repo / ".deploy" / "previous").read_text(
+        encoding="utf-8"
+    ).strip() == source_v1
+    assert (host.repo / ".deploy" / "current-release").read_text(
+        encoding="utf-8"
+    ).strip() == release_v1
+    assert (host.repo / ".deploy" / "previous-release").read_text(
+        encoding="utf-8"
+    ).strip() == release_v1
+    assert release_v2 != release_v1
+    assert assets_v2 != assets_v1
+
+
+def test_deploy_de_sha_sin_descriptor_frena_antes_de_quality_y_mutaciones(
+    host: Host,
+) -> None:
+    _preparar_deploy(host)
+
+    result = host.correr("deploy.sh", "deploy", APP_VERSION=SHA, **_BASE_DEPLOY)
+
+    assert result.returncode != 0
+    assert "requiere DEPLOY_RELEASE_DESCRIPTOR" in result.stderr
+    assert not _consultas_a_github(host)
+    assert not _hay(host.llamadas(), r"compose (pull|run|up)")
+    assert (host.repo / ".deploy" / "current").read_text(encoding="utf-8") == "v1\n"
+    assert not (host.repo / ".deploy" / "previous").exists()
+
+
 def _consultas_a_github(host: Host) -> list[str]:
     # Llamadas de curl a la API de GitHub (el host esta anclado: CodeQL marca
     # un `"api.github.com" in url` como saneamiento de URL incompleto).
@@ -1344,7 +2257,13 @@ def _consultas_a_github(host: Host) -> list[str]:
 def test_deploy_pregunta_si_quality_paso_en_main_para_ese_sha(host: Host) -> None:
     _preparar_deploy(host)
 
-    resultado = host.correr("deploy.sh", "deploy", APP_VERSION=SHA, **_BASE_DEPLOY)
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=SHA,
+        **_release_descriptor(host),
+        **_BASE_DEPLOY,
+    )
 
     assert resultado.returncode == 0, resultado.stderr
     consultas = _consultas_a_github(host)
@@ -1379,7 +2298,12 @@ def test_deploy_frena_sin_un_quality_verde_antes_de_tocar_nada(
     escribir_corridas_de_quality(host.fake / "gh_runs", verdes=verdes)
 
     resultado = host.correr(
-        "deploy.sh", "deploy", APP_VERSION=SHA, **_BASE_DEPLOY, **extra
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=SHA,
+        **_release_descriptor(host),
+        **_BASE_DEPLOY,
+        **extra,
     )
 
     assert resultado.returncode != 0
@@ -1392,7 +2316,13 @@ def test_una_respuesta_de_github_ilegible_frena(host: Host) -> None:
     _preparar_deploy(host)
     (host.fake / "gh_runs").write_text('{"message": "API rate limit exceeded"}\n')
 
-    resultado = host.correr("deploy.sh", "deploy", APP_VERSION=SHA, **_BASE_DEPLOY)
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=SHA,
+        **_release_descriptor(host),
+        **_BASE_DEPLOY,
+    )
 
     assert resultado.returncode != 0
     assert "respuesta inesperada de GitHub" in resultado.stderr
@@ -1419,7 +2349,13 @@ def test_una_corrida_verde_que_el_filtro_de_status_no_mostraba_pasa(
         corridas=[corrida_de_quality(id=45080249904, head_sha=SHA)],
     )
 
-    resultado = host.correr("deploy.sh", "deploy", APP_VERSION=SHA, **_BASE_DEPLOY)
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=SHA,
+        **_release_descriptor(host),
+        **_BASE_DEPLOY,
+    )
 
     assert resultado.returncode == 0, resultado.stderr
     assert "status=" not in _consultas_a_github(host)[0]
@@ -1509,7 +2445,14 @@ def test_quality_frena_si_la_corrida_del_sha_no_es_un_verde_de_main(
     _preparar_deploy(host)
     escribir_corridas_de_quality(host.fake / "gh_runs", corridas=corridas)
 
-    resultado = host.correr("deploy.sh", "deploy", APP_VERSION=version, **_BASE_DEPLOY)
+    release = (
+        _release_descriptor(host, version)
+        if re.fullmatch(r"[0-9a-f]{40}", version)
+        else {}
+    )
+    resultado = host.correr(
+        "deploy.sh", "deploy", APP_VERSION=version, **release, **_BASE_DEPLOY
+    )
 
     assert resultado.returncode != 0
     assert "Quality no paso en main" in resultado.stderr
@@ -1528,7 +2471,13 @@ def test_un_reintento_verde_mas_nuevo_que_uno_rojo_pasa(host: Host) -> None:
         ],
     )
 
-    resultado = host.correr("deploy.sh", "deploy", APP_VERSION=SHA, **_BASE_DEPLOY)
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=SHA,
+        **_release_descriptor(host),
+        **_BASE_DEPLOY,
+    )
 
     assert resultado.returncode == 0, resultado.stderr
     assert "(corrida 20)" in resultado.stderr
@@ -1541,7 +2490,13 @@ def test_mas_corridas_que_las_de_una_pagina_frena(host: Host) -> None:
         host.fake / "gh_runs", corridas=[corrida_de_quality()], total=101
     )
 
-    resultado = host.correr("deploy.sh", "deploy", APP_VERSION=SHA, **_BASE_DEPLOY)
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=SHA,
+        **_release_descriptor(host),
+        **_BASE_DEPLOY,
+    )
 
     assert resultado.returncode != 0
     assert "solo se leyeron 1" in resultado.stderr
@@ -1573,7 +2528,13 @@ def test_una_respuesta_de_github_malformada_frena(host: Host, cuerpo: str) -> No
     _preparar_deploy(host)
     (host.fake / "gh_runs").write_text(cuerpo + "\n", encoding="utf-8", newline="\n")
 
-    resultado = host.correr("deploy.sh", "deploy", APP_VERSION=SHA, **_BASE_DEPLOY)
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=SHA,
+        **_release_descriptor(host),
+        **_BASE_DEPLOY,
+    )
 
     assert resultado.returncode != 0
     assert "respuesta inesperada de GitHub" in resultado.stderr
@@ -1603,6 +2564,7 @@ def test_saltear_la_verificacion_de_quality_avisa(host: Host) -> None:
         "deploy.sh",
         "deploy",
         APP_VERSION=SHA,
+        **_release_descriptor(host),
         DEPLOY_SKIP_QUALITY_CHECK="1",
         ALERT_WEBHOOK_URL="https://hook",
         **_BASE_DEPLOY,
@@ -1647,6 +2609,7 @@ def test_con_token_la_consulta_a_github_va_autenticada_sin_token_en_argv(
         "deploy",
         APP_VERSION=SHA,
         DEPLOY_GITHUB_TOKEN=TOKEN,
+        **_release_descriptor(host),
         **_BASE_DEPLOY,
     )
 
@@ -1670,6 +2633,7 @@ def test_el_token_de_github_se_toma_de_ops_env(host: Host) -> None:
         "deploy",
         APP_VERSION=SHA,
         SHIFTY_OPS_ENV=ops_env.as_posix(),
+        **_release_descriptor(host),
         **_BASE_DEPLOY,
     )
 
@@ -1682,7 +2646,13 @@ def test_el_token_de_github_se_toma_de_ops_env(host: Host) -> None:
 def test_sin_token_la_consulta_a_github_sigue_anonima(host: Host) -> None:
     _preparar_deploy(host)
 
-    resultado = host.correr("deploy.sh", "deploy", APP_VERSION=SHA, **_BASE_DEPLOY)
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=SHA,
+        **_release_descriptor(host),
+        **_BASE_DEPLOY,
+    )
 
     assert resultado.returncode == 0, resultado.stderr
     consultas = _consultas_a_github(host)
@@ -1709,6 +2679,7 @@ def test_un_token_con_caracteres_raros_frena_sin_mostrarlo(
         "deploy",
         APP_VERSION=SHA,
         DEPLOY_GITHUB_TOKEN=token,
+        **_release_descriptor(host),
         **_BASE_DEPLOY,
     )
 
@@ -1776,6 +2747,7 @@ def test_github_que_rechaza_el_token_frena_sin_mostrarlo(host: Host) -> None:
         APP_VERSION=SHA,
         DEPLOY_GITHUB_TOKEN=TOKEN,
         FAKE_GH_EXIT="22",
+        **_release_descriptor(host),
         **_BASE_DEPLOY,
     )
 
@@ -1800,7 +2772,12 @@ def test_el_token_de_github_no_llega_a_docker(host: Host, origen: str) -> None:
         extra = {"SHIFTY_OPS_ENV": ops_env.as_posix()}
 
     resultado = host.correr(
-        "deploy.sh", "deploy", APP_VERSION=SHA, **_BASE_DEPLOY, **extra
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=SHA,
+        **_release_descriptor(host),
+        **_BASE_DEPLOY,
+        **extra,
     )
 
     assert resultado.returncode == 0, resultado.stderr
@@ -1885,3 +2862,100 @@ def test_backup_dir_que_no_se_puede_crear_sugiere_root_deploy_0750(
 
     assert resultado.returncode != 0
     assert "install -d -o root -g deploy -m 0750" in resultado.stderr
+
+
+def test_runbook_primer_deploy_pasa_el_descriptor_obligatorio() -> None:
+    runbook = (REPO_ROOT / "docs" / "DEPLOY_RUNBOOK.md").read_text(encoding="utf-8")
+    bootstrap = runbook.split("### First deploy on an empty host", 1)[1].split(
+        "## 2. Images (CI)", 1
+    )[0]
+    deploy_step = next(
+        line
+        for line in bootstrap.splitlines()
+        if re.match(r"\d+\.\s+\*\*Deploy\*\*:", line)
+    )
+
+    assert "DEPLOY_RELEASE_DESCRIPTOR=" in deploy_step
+    assert "bash scripts/deploy.sh deploy" in deploy_step
+
+
+def test_runbook_prepara_store_antes_de_iniciar_nginx_en_host_vacio() -> None:
+    runbook = (REPO_ROOT / "docs" / "DEPLOY_RUNBOOK.md").read_text(encoding="utf-8")
+    bootstrap = runbook.split("### First deploy on an empty host", 1)[1].split(
+        "## 2. Images (CI)", 1
+    )[0]
+    steps = bootstrap.splitlines()
+    prepare_index = next(
+        index
+        for index, line in enumerate(steps)
+        if "scripts/release-assets.sh prepare" in line
+    )
+    edge_index = next(
+        index for index, line in enumerate(steps) if "**The edge, alone**" in line
+    )
+
+    assert prepare_index < edge_index
+
+
+def test_primer_deploy_fallido_no_convierte_el_digest_en_previous(host: Host) -> None:
+    source_v1 = "a" * 40
+    source_v2 = "b" * 40
+    _preparar_borde(host)
+    release_v1 = _release_descriptor(host, source_v1)
+    _activar_retencion_borde(host)
+    state = host.repo / ".deploy"
+    for marker in (
+        "current",
+        "previous",
+        "current-release",
+        "previous-release",
+        "frontend-current",
+        "frontend-previous",
+        "edge-conf.sha256",
+        "edge-mode",
+    ):
+        (state / marker).unlink(missing_ok=True)
+    (host.fake / "backend_ids").unlink(missing_ok=True)
+    (host.fake / "frontend_ids").unlink(missing_ok=True)
+    (host.fake / "edge_mode").write_text("retention-v1\n", encoding="utf-8")
+    store = host.env["ASSET_STORE_PATH"]
+    prepare_store = host.correr("release-assets.sh", "prepare", store)
+    assert prepare_store.returncode == 0, prepare_store.stderr
+
+    failed_first_deploy = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=source_v1,
+        **release_v1,
+        DEPLOY_SKIP_QUALITY_CHECK="1",
+        FAKE_NGINX_EXIT="1",
+        **_BASE_DEPLOY,
+    )
+    assert failed_first_deploy.returncode != 0
+    assert not (state / "current").exists()
+    assert not (state / "previous").exists()
+
+    edge_recovery = host.correr(
+        "deploy.sh", "edge", APP_VERSION=source_v1, **_BASE_DEPLOY
+    )
+    assert edge_recovery.returncode == 0, edge_recovery.stderr
+    assert not (state / "current").exists()
+
+    digest = "sha256:" + "9" * 64
+    host.env["FAKE_RUNNING_BACKEND_CONFIG_IMAGE"] = (
+        f"ghcr.io/enriquemartinez26/shifty-backend@{digest}"
+    )
+    next_deploy = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=source_v2,
+        **_release_descriptor(host, source_v2),
+        DEPLOY_SKIP_QUALITY_CHECK="1",
+        **_BASE_DEPLOY,
+    )
+
+    assert next_deploy.returncode == 0, next_deploy.stderr
+    assert "no se inferira el source SHA" in next_deploy.stderr
+    assert (state / "current").read_text(encoding="utf-8").strip() == source_v2
+    assert not (state / "previous").exists()
+    assert not (state / "previous-release").exists()

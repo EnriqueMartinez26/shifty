@@ -98,7 +98,7 @@ x-app-environment-prod: &app_environment_prod
 # viejo con ese tag en vez de fallar. APP_VERSION NO va en el .env (quedaria
 # vieja despues del primer deploy): la pasa scripts/deploy.sh en cada corrida,
 # y un `up` a mano sin ella falla a la vista.
-x-app-image-prod: &app_image_prod ghcr.io/enriquemartinez26/shifty-backend:${APP_VERSION:?APP_VERSION lo pasa scripts/deploy.sh (ver docs/DEPLOY_RUNBOOK.md); no va en .env}
+x-app-image-prod: &app_image_prod ${BACKEND_IMAGE_REF:-ghcr.io/enriquemartinez26/shifty-backend:${APP_VERSION:?APP_VERSION lo pasa scripts/deploy.sh (ver docs/DEPLOY_RUNBOOK.md); no va en .env}}
 
 services:
   backend:
@@ -142,7 +142,7 @@ services:
 
   frontend:
     build: !reset null
-    image: ghcr.io/enriquemartinez26/shifty-frontend:${APP_VERSION:?APP_VERSION lo pasa scripts/deploy.sh (ver docs/DEPLOY_RUNBOOK.md); no va en .env}
+    image: ${FRONTEND_IMAGE_REF:-ghcr.io/enriquemartinez26/shifty-frontend:${APP_VERSION:?APP_VERSION lo pasa scripts/deploy.sh (ver docs/DEPLOY_RUNBOOK.md); no va en .env}}
     ports: !reset []
 
   db:
@@ -248,7 +248,7 @@ services:
     # Mismo tag que nginx/Dockerfile (test_nginx_contract). La imagen oficial no
     # lleva su `apk upgrade`: un parche de Alpine posterior al tag llega cuando
     # Docker vuelve a publicar el tag, con `make deploy-edge`.
-    image: nginx:1.30.7-alpine
+    image: ${NGINX_IMAGE_REF:-ghcr.io/enriquemartinez26/shifty-nginx:${APP_VERSION:?APP_VERSION lo pasa scripts/deploy.sh (ver docs/DEPLOY_RUNBOOK.md); no va en .env}}
     build: !reset null
     ports:
       - "80:80"
@@ -264,6 +264,9 @@ services:
       shifty_network: {}
       edge:
         gw_priority: 1
+    # SHI_FTY_ASSETS_RETENTION_V1: debe cambiar junto con el route marker de Nginx.
+    labels:
+      com.shifty.edge-mode: retention-v1
     volumes:
       - ./nginx/nginx.prod.conf:/etc/nginx/conf.d/default.conf:ro
       - ./nginx/certs:/etc/nginx/certs:ro
@@ -271,6 +274,12 @@ services:
       # ./nginx/acme (--webroot) y el borde lo sirve en
       # /.well-known/acme-challenge/ desde /var/www/acme.
       - ./nginx/acme:/var/www/acme:ro
+      - type: bind
+        source: ${ASSET_STORE_PATH:-/var/lib/shifty/release-assets}
+        target: /var/www/shifty-assets
+        read_only: true
+        bind:
+          create_host_path: false
 
 networks:
   # #277: red solo del borde, con IPv6. Sin subred fija: Docker le asigna un

@@ -1,0 +1,15 @@
+# Exact release image pins are persisted by scripts/deploy.sh independently of
+# edge configuration, so restoring legacy Compose/Nginx files keeps rollback identity.
+services:
+  backend:
+    image: ${BACKEND_IMAGE_REF:-ghcr.io/enriquemartinez26/shifty-backend:${APP_VERSION:?APP_VERSION lo pasa scripts/deploy.sh}}
+  celery_worker:
+    image: ${BACKEND_IMAGE_REF:-ghcr.io/enriquemartinez26/shifty-backend:${APP_VERSION:?APP_VERSION lo pasa scripts/deploy.sh}}
+  celery_worker_interactive:
+    image: ${BACKEND_IMAGE_REF:-ghcr.io/enriquemartinez26/shifty-backend:${APP_VERSION:?APP_VERSION lo pasa scripts/deploy.sh}}
+  celery_beat:
+    image: ${BACKEND_IMAGE_REF:-ghcr.io/enriquemartinez26/shifty-backend:${APP_VERSION:?APP_VERSION lo pasa scripts/deploy.sh}}
+  frontend:
+    image: ${FRONTEND_IMAGE_REF:-ghcr.io/enriquemartinez26/shifty-frontend:${APP_VERSION:?APP_VERSION lo pasa scripts/deploy.sh}}
+  nginx:
+    image: ${NGINX_IMAGE_REF:-ghcr.io/enriquemartinez26/shifty-nginx:${APP_VERSION:?APP_VERSION lo pasa scripts/deploy.sh}}
