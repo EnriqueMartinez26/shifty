@@ -1659,7 +1659,7 @@ def test_republicacion_mismo_sha_preserva_la_identidad_local_anterior(
 
     if not nginx_digest_available:
         assert result.returncode != 0
-        assert "no conserva un RepoDigest GHCR inmutable" in result.stderr
+        assert "no conserva un RepoDigest OCI inmutable" in result.stderr
         assert not _hay(host.llamadas(), r"alembic upgrade")
         assert not _hay(host.llamadas(), r"compose up .*backend")
         assert (host.repo / ".deploy" / "current").read_text(encoding="utf-8") == (
@@ -1679,6 +1679,7 @@ def test_republicacion_mismo_sha_preserva_la_identidad_local_anterior(
     assert f"backend_digest={old_backend_ref.rsplit('@', 1)[1]}\n" in record
     assert f"frontend_digest={old_frontend_ref.rsplit('@', 1)[1]}\n" in record
     assert f"nginx_digest={old_nginx_digest}\n" in record
+    assert f"nginx_image_ref={old_nginx_ref}\n" in record
     assert f"backend_image_id={backend_id}\n" in record
     assert f"frontend_image_id={frontend_id}\n" in record
     assert (
@@ -1689,8 +1690,8 @@ def test_republicacion_mismo_sha_preserva_la_identidad_local_anterior(
     assert _hay(host.llamadas(), re.escape(old_backend_ref))
     assert _hay(host.llamadas(), re.escape(old_frontend_ref))
 
-    host.env["FAKE_MISSING_TAG"] = source_sha
     calls_before_rollback = len(host.llamadas())
+    host.env["FAKE_MISSING_TAG"] = source_sha
     rollback = host.correr("deploy.sh", "rollback", **_BASE_DEPLOY)
 
     assert rollback.returncode == 0, rollback.stderr
@@ -1709,6 +1710,82 @@ def test_republicacion_mismo_sha_preserva_la_identidad_local_anterior(
     assert (host.repo / ".deploy" / "current-release").read_text(
         encoding="utf-8"
     ).strip() == previous_release
+
+
+def test_bootstrap_con_nginx_oficial_legacy_persiste_su_digest_real(host: Host) -> None:
+    source_sha = "a" * 40
+    release_tag = f"sha-{source_sha}-901-1"
+    backend_digest = "sha256:" + "5" * 64
+    frontend_digest = "sha256:" + "6" * 64
+    nginx_digest = "sha256:" + "7" * 64
+    backend_id = "sha256:" + "c" * 64
+    frontend_id = "sha256:" + "d" * 64
+    nginx_id = "sha256:" + "e" * 64
+    _preparar_deploy(host, actual=source_sha)
+    descriptor = host.repo / "release.env"
+    descriptor.write_text(
+        "format=shifty-release-v1\n"
+        f"source_sha={source_sha}\nrun_id=901\nrun_attempt=1\n"
+        f"release_tag={release_tag}\nbackend_digest={backend_digest}\n"
+        f"frontend_digest={frontend_digest}\nnginx_digest={nginx_digest}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    asset_source = host.fake / "frontend-assets"
+    asset_source.mkdir()
+    (asset_source / "app.0123456789abcdef.js").write_text(
+        "window.release = 'legacy';\n", encoding="utf-8"
+    )
+    old_backend_ref = f"ghcr.io/enriquemartinez26/shifty-backend@sha256:{'1' * 64}"
+    old_frontend_ref = f"ghcr.io/enriquemartinez26/shifty-frontend@sha256:{'2' * 64}"
+    old_nginx_ref = f"nginx@sha256:{'8' * 64}"
+    host.env.update(
+        FAKE_SOURCE_SHA=source_sha,
+        FAKE_RELEASE_TAG=release_tag,
+        FAKE_RUNNING_VERSION=source_sha,
+        FAKE_RUNNING_NGINX_CONFIG_IMAGE="nginx:1.30.7-alpine",
+        FAKE_RUNNING_BACKEND_IMAGE_ID=backend_id,
+        FAKE_RUNNING_FRONTEND_IMAGE_ID=frontend_id,
+        FAKE_RUNNING_NGINX_IMAGE_ID=nginx_id,
+        FAKE_BACKEND_REPO_DIGESTS=old_backend_ref,
+        FAKE_FRONTEND_REPO_DIGESTS=old_frontend_ref,
+        FAKE_NGINX_REPO_DIGESTS=old_nginx_ref,
+        FAKE_BOOTSTRAP_BACKEND_REF=old_backend_ref,
+        FAKE_BOOTSTRAP_FRONTEND_REF=old_frontend_ref,
+        FAKE_ASSET_SOURCE=asset_source.as_posix(),
+        ASSET_STORE_PATH=(host.raiz / "release-assets").as_posix(),
+    )
+
+    result = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=source_sha,
+        DEPLOY_RELEASE_DESCRIPTOR=descriptor.as_posix(),
+        DEPLOY_SKIP_QUALITY_CHECK="1",
+        **_BASE_DEPLOY,
+    )
+
+    assert result.returncode == 0, result.stderr
+    previous_release = (
+        (host.repo / ".deploy" / "previous-release").read_text(encoding="utf-8").strip()
+    )
+    record = (host.repo / ".deploy" / "releases" / f"{previous_release}.env").read_text(
+        encoding="utf-8"
+    )
+    assert f"nginx_image_ref={old_nginx_ref}\n" in record
+    assert f"nginx_digest={old_nginx_ref.rsplit('@', 1)[1]}\n" in record
+
+    host.env["FAKE_MISSING_TAG"] = source_sha
+    rollback = host.correr("deploy.sh", "rollback", **_BASE_DEPLOY)
+
+    assert rollback.returncode == 0, rollback.stderr
+    nginx_refs = (
+        (host.fake / "compose_nginx_refs").read_text(encoding="utf-8").splitlines()
+    )
+    assert nginx_refs[-1] == old_nginx_ref
+    assert f"NGINX_IMAGE_REF={old_nginx_ref}\n" in (host.repo / ".env").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_mismo_sha_con_assets_distintos_falla_sin_sobrescribir_ni_migrar(

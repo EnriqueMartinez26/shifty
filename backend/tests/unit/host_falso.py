@@ -258,6 +258,7 @@ case "$1" in
           "${FAKE_BOOTSTRAP_FRONTEND_REF:-}") echo "${FAKE_RUNNING_FRONTEND_IMAGE_ID:-sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}" ;;
           *shifty-backend*) echo "${FAKE_BACKEND_IMAGE_ID:-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" ;;
           *shifty-frontend*) echo "${FAKE_FRONTEND_IMAGE_ID:-sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}" ;;
+          *nginx@sha256:*) echo "${FAKE_RUNNING_NGINX_IMAGE_ID:-sha256:igual}" ;;
           *shifty-nginx*) echo "${FAKE_RUNNING_NGINX_IMAGE_ID:-${FAKE_NGINX_IMAGE_ID:-${FAKE_IMAGE_ID:-sha256:igual}}}" ;;
           *) echo "${FAKE_IMAGE_ID:-sha256:igual}" ;;
         esac ;;
@@ -296,7 +297,14 @@ case "$1" in
             *) echo 'invalid|true' ;;
           esac ;;
         *Config.Image*)
-          case "$id" in nginxid) if [ -n "${FAKE_RUNNING_VERSION:-}" ]; then echo "ghcr.io/enriquemartinez26/shifty-nginx:$FAKE_RUNNING_VERSION"; else echo "ghcr.io/x/shifty-nginx:"; fi ;;
+          case "$id" in nginxid)
+            if [ -n "${FAKE_RUNNING_NGINX_CONFIG_IMAGE:-}" ]; then
+              echo "$FAKE_RUNNING_NGINX_CONFIG_IMAGE"
+            elif [ -n "${FAKE_RUNNING_VERSION:-}" ]; then
+              echo "ghcr.io/enriquemartinez26/shifty-nginx:$FAKE_RUNNING_VERSION"
+            else
+              echo "ghcr.io/x/shifty-nginx:"
+            fi ;;
             front*|*frontend*) if [ -n "${FAKE_RUNNING_VERSION:-}" ]; then echo "ghcr.io/enriquemartinez26/shifty-frontend:$FAKE_RUNNING_VERSION"; else echo "ghcr.io/x/shifty-frontend:"; fi ;;
             *) if [ -n "${FAKE_RUNNING_VERSION:-}" ]; then echo "ghcr.io/enriquemartinez26/shifty-backend:$FAKE_RUNNING_VERSION"; else echo "ghcr.io/x/shifty-backend:"; fi ;;
           esac ;;

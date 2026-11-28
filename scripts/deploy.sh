@@ -144,6 +144,10 @@ digest_valido() {
   [[ "$1" =~ ^sha256:[0-9a-f]{64}$ ]]
 }
 
+nginx_image_ref_valido() {
+  [[ "$1" =~ ^(ghcr\.io/enriquemartinez26/shifty-nginx|nginx|docker\.io/library/nginx|index\.docker\.io/library/nginx)@sha256:[0-9a-f]{64}$ ]]
+}
+
 release_tag_esperado() {
   printf 'sha-%s-%s-%s' "$1" "$2" "$3"
 }
@@ -163,7 +167,7 @@ leer_release() {
   RELEASE_ERROR=""
   local archivo="$1" registro="${2:-0}" clave valor lineas=0
   local formato="" sha="" run_id="" run_attempt="" tag=""
-  local backend="" frontend="" nginx="" backend_id="" frontend_id="" asset_id=""
+  local backend="" frontend="" nginx="" nginx_image_ref="" backend_id="" frontend_id="" asset_id=""
   local bootstrap=0
   if [ ! -f "$archivo" ] || [ -L "$archivo" ]; then RELEASE_ERROR="release descriptor faltante o inseguro: $archivo"; return 1; fi
   if [ "$(wc -c <"$archivo")" -gt 4096 ]; then RELEASE_ERROR="release descriptor excede 4096 bytes"; return 1; fi
@@ -182,6 +186,7 @@ leer_release() {
       backend_digest) [ -z "$backend" ] || { RELEASE_ERROR="release descriptor duplicado: backend_digest"; return 1; }; backend="$valor" ;;
       frontend_digest) [ -z "$frontend" ] || { RELEASE_ERROR="release descriptor duplicado: frontend_digest"; return 1; }; frontend="$valor" ;;
       nginx_digest) [ -z "$nginx" ] || { RELEASE_ERROR="release descriptor duplicado: nginx_digest"; return 1; }; nginx="$valor" ;;
+      nginx_image_ref) [ -z "$nginx_image_ref" ] || { RELEASE_ERROR="release descriptor duplicado: nginx_image_ref"; return 1; }; nginx_image_ref="$valor" ;;
       backend_image_id)
         [ "$registro" = 1 ] && [ -z "$backend_id" ] || { RELEASE_ERROR="release descriptor invalido: backend_image_id"; return 1; }
         backend_id="$valor" ;;
@@ -195,7 +200,9 @@ leer_release() {
     esac
   done <"$archivo"
   if [ "$formato" = shifty-release-bootstrap-v2 ] && [ "$registro" = 1 ]; then
-    bootstrap=1
+    bootstrap=2
+  elif [ "$formato" = shifty-release-bootstrap-v3 ] && [ "$registro" = 1 ]; then
+    bootstrap=3
   elif [ "$formato" != shifty-release-v1 ]; then
     RELEASE_ERROR="release descriptor con formato no compatible"
     return 1
@@ -209,13 +216,24 @@ leer_release() {
     RELEASE_ERROR="release descriptor contiene un digest invalido"
     return 1
   fi
-  if [ "$bootstrap" = 1 ]; then
+  if [ "$bootstrap" = 2 ]; then
     if [ "$lineas" != 11 ] || [ "$run_id" != 0 ] || [ "$run_attempt" != 0 ] ||
       ! digest_valido "$nginx" ||
       ! [[ "$backend_id" =~ ^sha256:[0-9a-f]{64}$ ]] ||
       ! [[ "$frontend_id" =~ ^sha256:[0-9a-f]{64}$ ]] ||
       ! [[ "$asset_id" =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,179}$ ]] ||
       [ "$asset_id" = .. ] || [ "$tag" != "$(bootstrap_release_tag "$sha" "$backend" "$frontend" "$nginx" "$backend_id" "$frontend_id" "$asset_id")" ]; then
+      RELEASE_ERROR="registro bootstrap de release invalido o incompleto"
+      return 1
+    fi
+  elif [ "$bootstrap" = 3 ]; then
+    if [ "$lineas" != 12 ] || [ "$run_id" != 0 ] || [ "$run_attempt" != 0 ] ||
+      ! digest_valido "$nginx" || ! nginx_image_ref_valido "$nginx_image_ref" ||
+      [ "${nginx_image_ref##*@}" != "$nginx" ] ||
+      ! [[ "$backend_id" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+      ! [[ "$frontend_id" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+      ! [[ "$asset_id" =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,179}$ ]] ||
+      [ "$asset_id" = .. ] || [ "$tag" != "$(bootstrap_release_tag "$sha" "$backend" "$frontend" "$nginx_image_ref" "$backend_id" "$frontend_id" "$asset_id")" ]; then
       RELEASE_ERROR="registro bootstrap de release invalido o incompleto"
       return 1
     fi
@@ -239,7 +257,7 @@ leer_release() {
       if [ "$lineas" != 8 ]; then RELEASE_ERROR="release descriptor debe tener exactamente 8 campos"; return 1; fi
     fi
   fi
-  if [ "$bootstrap" = 1 ]; then
+  if [ "$bootstrap" != 0 ]; then
     release_backend_image_id="$backend_id"
     release_frontend_image_id="$frontend_id"
     frontend_asset_release_id="$asset_id"
@@ -255,7 +273,10 @@ leer_release() {
   BACKEND_IMAGE_REF="ghcr.io/enriquemartinez26/shifty-backend@$backend"
   FRONTEND_IMAGE_REF="ghcr.io/enriquemartinez26/shifty-frontend@$frontend"
   export BACKEND_IMAGE_REF FRONTEND_IMAGE_REF
-  if [ -n "$nginx" ]; then
+  if [ "$bootstrap" = 3 ]; then
+    NGINX_IMAGE_REF="$nginx_image_ref"
+    export NGINX_IMAGE_REF
+  elif [ -n "$nginx" ]; then
     NGINX_IMAGE_REF="ghcr.io/enriquemartinez26/shifty-nginx@$nginx"
     export NGINX_IMAGE_REF
   else
@@ -411,8 +432,13 @@ BOOTSTRAP_NGINX_DIGEST=""
 
 capturar_identidad_servicio() {
   BOOTSTRAP_ERROR=""
-  local servicio="$1" sha="$2" repository="ghcr.io/enriquemartinez26/shifty-$1"
-  local ids id runtime_id container_ref image_id digests digest_ref="" service_image_id=""
+  local servicio="$1" sha="$2" repository=""
+  local ids id runtime_id container_ref image_id digests digest_ref="" service_image_id="" ref_tag
+  case "$servicio" in
+    backend|frontend) repository="ghcr.io/enriquemartinez26/shifty-$servicio" ;;
+    nginx) ;;
+    *) BOOTSTRAP_ERROR="servicio no soportado para bootstrap: $servicio"; return 1 ;;
+  esac
   if ! ids="$(docker compose ps -q "$servicio")"; then
     BOOTSTRAP_ERROR="no se pudo enumerar los contenedores de $servicio"
     return 1
@@ -423,15 +449,43 @@ capturar_identidad_servicio() {
     runtime_id="$(docker inspect -f '{{.Image}}' "$id")" || { BOOTSTRAP_ERROR="no se pudo identificar la imagen activa de $servicio ($id)"; return 1; }
     [[ "$runtime_id" =~ ^sha256:[0-9a-f]{64}$ ]] || { BOOTSTRAP_ERROR="image ID invalido en $servicio ($id)"; return 1; }
     container_ref="$(docker inspect -f '{{.Config.Image}}' "$id")" || { BOOTSTRAP_ERROR="no se pudo leer la referencia de configuracion de $servicio ($id)"; return 1; }
-    [ "$container_ref" = "$repository:$sha" ] || { BOOTSTRAP_ERROR="$servicio ($id) usa $container_ref, no el tag SHA registrado $repository:$sha"; return 1; }
+    if [ "$servicio" = nginx ]; then
+      case "$container_ref" in
+        ghcr.io/enriquemartinez26/shifty-nginx:*)
+          repository="ghcr.io/enriquemartinez26/shifty-nginx"
+          ref_tag="${container_ref##*:}"
+          [[ "$ref_tag" =~ ^[0-9a-f]{40}$ ]] || { BOOTSTRAP_ERROR="nginx ($id) usa un tag SHA invalido: $container_ref"; return 1; } ;;
+        ghcr.io/enriquemartinez26/shifty-nginx@sha256:*) repository="ghcr.io/enriquemartinez26/shifty-nginx" ;;
+        nginx:*) repository="nginx" ;;
+        docker.io/library/nginx:*) repository="docker.io/library/nginx" ;;
+        index.docker.io/library/nginx:*) repository="index.docker.io/library/nginx" ;;
+        nginx@sha256:*) repository="nginx" ;;
+        docker.io/library/nginx@sha256:*) repository="docker.io/library/nginx" ;;
+        index.docker.io/library/nginx@sha256:*) repository="index.docker.io/library/nginx" ;;
+        *) BOOTSTRAP_ERROR="nginx ($id) usa una referencia de imagen no soportada: $container_ref"; return 1 ;;
+      esac
+    else
+      [ "$container_ref" = "$repository:$sha" ] || { BOOTSTRAP_ERROR="$servicio ($id) usa $container_ref, no el tag SHA registrado $repository:$sha"; return 1; }
+    fi
     image_id="$(docker image inspect -f '{{.Id}}' "$runtime_id")" || { BOOTSTRAP_ERROR="la imagen runtime de $servicio ($runtime_id) no esta disponible localmente"; return 1; }
     [ "$image_id" = "$runtime_id" ] || { BOOTSTRAP_ERROR="el image ID local de $servicio no coincide con el contenedor"; return 1; }
     digests="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$runtime_id")" || { BOOTSTRAP_ERROR="no se pudieron leer RepoDigests de $servicio ($runtime_id)"; return 1; }
     while IFS= read -r digest_ref; do
-      [[ "$digest_ref" =~ ^${repository//./\.}@sha256:[0-9a-f]{64}$ ]] && break
+      if [ "$servicio" = nginx ] && [ "$repository" != "ghcr.io/enriquemartinez26/shifty-nginx" ]; then
+        [[ "$digest_ref" =~ ^(nginx|docker\.io/library/nginx|index\.docker\.io/library/nginx)@sha256:[0-9a-f]{64}$ ]] && break
+      else
+        [[ "$digest_ref" =~ ^${repository//./\.}@sha256:[0-9a-f]{64}$ ]] && break
+      fi
       digest_ref=""
     done <<<"$digests"
-    [ -n "$digest_ref" ] || { BOOTSTRAP_ERROR="$servicio ($runtime_id) no conserva un RepoDigest GHCR inmutable; no se usara su tag mutable"; return 1; }
+    if [ -z "$digest_ref" ]; then
+      if [ "$servicio" = nginx ]; then
+        BOOTSTRAP_ERROR="$servicio ($runtime_id) no conserva un RepoDigest OCI inmutable; no se usara su tag mutable"
+      else
+        BOOTSTRAP_ERROR="$servicio ($runtime_id) no conserva un RepoDigest GHCR inmutable; no se usara su tag mutable"
+      fi
+      return 1
+    fi
     image_id="$(docker image inspect -f '{{.Id}}' "$digest_ref")" || { BOOTSTRAP_ERROR="RepoDigest de $servicio no se puede resolver localmente: $digest_ref"; return 1; }
     [ "$image_id" = "$runtime_id" ] || { BOOTSTRAP_ERROR="RepoDigest de $servicio resuelve otro image ID; no se fijara el tag republicado"; return 1; }
     if [ -n "$service_image_id" ] && [ "$service_image_id" != "$runtime_id" ]; then
@@ -486,7 +540,7 @@ bootstrap_release_anterior() {
     }
   fi
   release_id="$(bootstrap_release_tag "$sha" "$BOOTSTRAP_BACKEND_DIGEST" "$BOOTSTRAP_FRONTEND_DIGEST" \
-    "$BOOTSTRAP_NGINX_DIGEST" "$BOOTSTRAP_BACKEND_IMAGE_ID" "$BOOTSTRAP_FRONTEND_IMAGE_ID" "$frontend_asset_release_id")" || {
+    "$BOOTSTRAP_NGINX_REF" "$BOOTSTRAP_BACKEND_IMAGE_ID" "$BOOTSTRAP_FRONTEND_IMAGE_ID" "$frontend_asset_release_id")" || {
     BOOTSTRAP_ERROR="no se pudo derivar la identidad del release previo"
     FRONTEND_IMAGE_REF="$frontend_target"
     return 1
@@ -495,9 +549,10 @@ bootstrap_release_anterior() {
   mkdir -p "$release_dir" || { BOOTSTRAP_ERROR="no se pudo crear $release_dir"; FRONTEND_IMAGE_REF="$frontend_target"; return 1; }
   temporary="$(mktemp "$release_dir/.bootstrap.XXXXXX")" || { BOOTSTRAP_ERROR="no se pudo preparar el registro bootstrap"; FRONTEND_IMAGE_REF="$frontend_target"; return 1; }
   if ! {
-    printf 'format=shifty-release-bootstrap-v2\nsource_sha=%s\nrun_id=0\nrun_attempt=0\nrelease_tag=%s\n' "$sha" "$release_id"
+    printf 'format=shifty-release-bootstrap-v3\nsource_sha=%s\nrun_id=0\nrun_attempt=0\nrelease_tag=%s\n' "$sha" "$release_id"
     printf 'backend_digest=%s\nfrontend_digest=%s\nnginx_digest=%s\n' \
       "$BOOTSTRAP_BACKEND_DIGEST" "$BOOTSTRAP_FRONTEND_DIGEST" "$BOOTSTRAP_NGINX_DIGEST"
+    printf 'nginx_image_ref=%s\n' "$BOOTSTRAP_NGINX_REF"
     printf 'backend_image_id=%s\nfrontend_image_id=%s\nfrontend_asset_release_id=%s\n' \
       "$BOOTSTRAP_BACKEND_IMAGE_ID" "$BOOTSTRAP_FRONTEND_IMAGE_ID" "$frontend_asset_release_id"
   } >"$temporary"; then
