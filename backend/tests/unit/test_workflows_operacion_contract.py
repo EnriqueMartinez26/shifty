@@ -267,6 +267,28 @@ def test_build_images_publica_los_tres_servicios_por_sha() -> None:
     assert paso["with"]["provenance"] is False
 
 
+def test_los_artifacts_de_digest_quedan_aislados_por_run_attempt() -> None:
+    jobs = _yaml(BUILD)["jobs"]
+    upload = next(
+        paso
+        for paso in jobs["build"]["steps"]
+        if str(paso.get("uses", "")).startswith("actions/upload-artifact@")
+    )
+    nombre = upload["with"]["name"]
+    assert "${{ matrix.service }}" in nombre
+    assert "${{ github.run_id }}" in nombre
+    assert "${{ github.run_attempt }}" in nombre
+
+    descarga = next(
+        paso
+        for paso in jobs["release-descriptor"]["steps"]
+        if paso.get("name") == "Download service digests"
+    )
+    patron = descarga["with"]["pattern"]
+    assert "${{ github.run_id }}" in patron
+    assert "${{ github.run_attempt }}" in patron
+
+
 def test_las_acciones_de_build_images_van_por_version_exacta() -> None:
     """Mismo criterio que el resto de CI (dependabot las sube)."""
     for job in _yaml(BUILD)["jobs"].values():

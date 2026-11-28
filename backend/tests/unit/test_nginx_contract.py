@@ -226,23 +226,29 @@ def test_la_imagen_del_edge_fija_una_version_con_resolve_en_upstream() -> None:
 def test_los_tres_nginx_corren_la_misma_imagen_base() -> None:
     # 2026-09-26 (image-scan de Trivy en rojo): el edge de dev y el de prod
     # estaban en nginx:1.27.5-alpine y la SPA en el flotante 1.27-alpine, los
-    # tres con OpenSSL 3.3.3 (CVE-2026-31789). Bumpear uno solo deja a los otros
-    # con el hueco; el borde de produccion no pasa por el scan de CI (corre la
-    # imagen oficial, no un build), asi que su unica garantia es este test.
+    # tres con OpenSSL 3.3.3 (CVE-2026-31789). El edge y la SPA se construyen
+    # sobre la misma base; produccion despliega la imagen propia del edge.
     def from_nginx(ruta: Path) -> str:
         tags = re.findall(r"^FROM (nginx:\S+)", ruta.read_text(encoding="utf-8"), re.M)
         assert len(tags) == 1, f"{ruta}: {tags}"
         return str(tags[0])
 
     compose_prod = (RAIZ / "docker-compose.prod.yml").read_text(encoding="utf-8")
-    borde_prod = re.findall(r"^\s+image: (nginx:\S+)\s*$", compose_prod, re.M)
+    borde_prod = re.findall(
+        r"^\s+image: (\$\{NGINX_IMAGE_REF:-ghcr\.io/enriquemartinez26/"
+        r"shifty-nginx:\$\{APP_VERSION:\?[^}]+\}\})\s*$",
+        compose_prod,
+        re.M,
+    )
     assert len(borde_prod) == 1, borde_prod
     imagenes = {
         "nginx/Dockerfile": from_nginx(EDGE_DOCKERFILE),
         "frontend/Dockerfile": from_nginx(RAIZ / "frontend" / "Dockerfile"),
-        "docker-compose.prod.yml": borde_prod[0],
     }
     assert len(set(imagenes.values())) == 1, imagenes
+    assert borde_prod[0].startswith(
+        "${NGINX_IMAGE_REF:-ghcr.io/enriquemartinez26/shifty-nginx:"
+    )
 
 
 @EDGES
@@ -1243,7 +1249,11 @@ def test_los_assets_con_hash_solo_loguean_errores(ruta: Path) -> None:
         "shifty_json",
         "if=$log_asset_error",
     )
-    assert una(assets, "proxy_pass").args == ("http://spa",)
+    if ruta == EDGE_PROD:
+        assert una(assets, "alias").args == ("/var/www/shifty-assets/assets/",)
+        assert not todas(assets, "proxy_pass")
+    else:
+        assert una(assets, "proxy_pass").args == ("http://spa",)
     (mapa,) = [
         d for d in todas(http, "map") if d.args == ("$status", "$log_asset_error")
     ]
@@ -1253,6 +1263,31 @@ def test_los_assets_con_hash_solo_loguean_errores(ruta: Path) -> None:
         assert not _loguea_el_asset(mapa, status), status
     for status in ("400", "404", "429", "499", "500", "502", "503", "504"):
         assert _loguea_el_asset(mapa, status), status
+
+
+def test_assets_productivos_son_estaticos_inmutables_y_conservan_csp() -> None:
+    http = leer(EDGE_PROD)
+    server = server_de_la_app(http)
+    assets = location(server, *ASSETS)
+    assert una(assets, "alias").args == ("/var/www/shifty-assets/assets/",)
+    assert una(assets, "include").args == ("/etc/nginx/mime.types",)
+    assert _cache_control(assets) == ["public, max-age=31536000, immutable"]
+
+    for nombre in (
+        "Strict-Transport-Security",
+        "X-Content-Type-Options",
+        "X-Frame-Options",
+        "Referrer-Policy",
+        "Permissions-Policy",
+        "Content-Security-Policy",
+    ):
+        encabezado_servidor = next(
+            d.args for d in todas(server, "add_header") if d.args[0] == nombre
+        )
+        encabezado_assets = next(
+            d.args for d in todas(assets, "add_header") if d.args[0] == nombre
+        )
+        assert encabezado_assets == encabezado_servidor, nombre
 
 
 # --- F0-12: renovacion de certificados por webroot ----------------------------

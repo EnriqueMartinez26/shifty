@@ -938,13 +938,28 @@ PROCESOS_DE_LA_APP = (
 
 
 def _imagen(servicio: str) -> str:
+    variable = {
+        "backend": "BACKEND_IMAGE_REF",
+        "frontend": "FRONTEND_IMAGE_REF",
+        "nginx": "NGINX_IMAGE_REF",
+    }[servicio]
+    return (
+        "${"
+        + variable
+        + ":-"
+        + f"{REGISTRO}/shifty-{servicio}:"
+        + "${APP_VERSION:?APP_VERSION lo pasa scripts/deploy.sh (ver docs/DEPLOY_RUNBOOK.md); no va en .env}}"
+    )
+
+
+def _imagen_dev(servicio: str) -> str:
     return f"{REGISTRO}/shifty-{servicio}:${{APP_VERSION:-dev}}"
 
 
 def test_la_app_corre_una_sola_imagen_versionada() -> None:
     servicios = _services()
     for nombre in PROCESOS_DE_LA_APP:
-        assert servicios[nombre].get("image") == _imagen("backend"), (
+        assert servicios[nombre].get("image") == _imagen_dev("backend"), (
             f"{nombre} no corre la imagen versionada de la app: "
             f"{servicios[nombre].get('image')!r}"
         )
@@ -954,9 +969,36 @@ def test_la_app_corre_una_sola_imagen_versionada() -> None:
         f"la reutilizan: construyen {constructores}"
     )
     for nombre in ("frontend", "nginx"):
-        assert servicios[nombre].get("image") == _imagen(nombre), (
+        assert servicios[nombre].get("image") == _imagen_dev(nombre), (
             f"{nombre}: {servicios[nombre].get('image')!r}"
         )
+
+
+def test_las_imagenes_de_app_en_produccion_exigen_referencias_de_release() -> None:
+    produccion = _servicios_de_produccion()
+    for nombre in PROCESOS_DE_LA_APP:
+        imagen = str(produccion[nombre].get("image", ""))
+        assert imagen == _imagen("backend"), (nombre, imagen)
+        assert "${BACKEND_IMAGE_REF:-" in imagen
+    frontend = str(produccion["frontend"].get("image", ""))
+    assert frontend == _imagen("frontend")
+    assert "${FRONTEND_IMAGE_REF:-" in frontend
+    assert produccion["nginx"].get("image") == _imagen("nginx")
+    assert "${NGINX_IMAGE_REF:-" in str(produccion["nginx"].get("image"))
+
+
+def test_el_borde_de_retencion_es_una_pareja_identificada_y_solo_lectura() -> None:
+    nginx = _servicios_de_produccion()["nginx"]
+    labels = dict(nginx.get("labels") or {})
+    assert labels.get("com.shifty.edge-mode") == "retention-v1"
+    mounts = [v for v in nginx.get("volumes") or [] if isinstance(v, dict)]
+    store = next(
+        (v for v in mounts if v.get("target") == "/var/www/shifty-assets"), None
+    )
+    assert store is not None, mounts
+    assert store.get("source") == "${ASSET_STORE_PATH:-/var/lib/shifty/release-assets}"
+    assert store.get("read_only") is True
+    assert dict(store.get("bind") or {}).get("create_host_path") is False
 
 
 def test_la_version_llega_a_los_procesos_de_la_app() -> None:
@@ -972,12 +1014,15 @@ def test_produccion_no_corre_una_imagen_sin_version() -> None:
     """Sin APP_VERSION, `:-dev` en el servidor corre lo que haya quedado con ese
     tag (un build local viejo) en vez de fallar."""
     produccion = _servicios_de_produccion()
-    for nombre in (*PROCESOS_DE_LA_APP, "frontend"):
+    for nombre in PROCESOS_DE_LA_APP:
         imagen = str(produccion[nombre].get("image", ""))
-        assert imagen.startswith(f"{REGISTRO}/shifty-"), (nombre, imagen)
+        assert imagen.startswith("${BACKEND_IMAGE_REF:-"), (nombre, imagen)
         assert "${APP_VERSION:?" in imagen, (
             f"{nombre} en produccion no exige APP_VERSION: {imagen!r}"
         )
+    frontend = str(produccion["frontend"].get("image", ""))
+    assert frontend.startswith("${FRONTEND_IMAGE_REF:-"), frontend
+    assert "${APP_VERSION:?" in frontend, frontend
 
 
 # --- Infraestructura con version fija (F0-05, plan de rendimiento) ------------
@@ -995,6 +1040,7 @@ def imagenes_sin_version_fija(servicios: dict[str, dict[str, object]]) -> list[s
         for nombre, servicio in servicios.items()
         if (imagen := str(servicio.get("image", "")))
         and not imagen.startswith(f"{REGISTRO}/")
+        and not imagen.startswith("${")
         and not VERSION_FIJA.match(imagen)
     ]
 
@@ -1659,9 +1705,13 @@ def test_produccion_no_construye_ninguna_imagen() -> None:
     }
 
 
-def test_el_borde_de_produccion_corre_la_imagen_oficial_de_nginx() -> None:
+def test_el_borde_de_produccion_exige_una_imagen_de_release() -> None:
     nginx = _servicios_de_produccion()["nginx"]
-    assert nginx.get("image") == "nginx:1.30.7-alpine", nginx.get("image")
+    imagen = str(nginx.get("image", ""))
+    assert imagen.startswith(
+        "${NGINX_IMAGE_REF:-ghcr.io/enriquemartinez26/shifty-nginx:"
+    )
+    assert "${APP_VERSION:?" in imagen
     montajes = [str(v) for v in nginx.get("volumes") or []]  # type: ignore[attr-defined]
     assert any(m.endswith(":/etc/nginx/conf.d/default.conf:ro") for m in montajes), (
         montajes
@@ -1710,3 +1760,24 @@ def test_rabbitmq_conserva_su_nodo_al_recrearse() -> None:
     contenedor recreado arranca con otro nombre, otro directorio de mnesia
     dentro del volumen y sin las colas ni los mensajes que habia."""
     assert _services()["rabbitmq"].get("hostname") == "rabbitmq"
+
+
+def test_overlay_de_release_solo_fija_identidades_de_imagen() -> None:
+    ruta = Path(__file__).resolve().parents[3] / "docker-compose.release.yml"
+    servicios = cargar_compose(ruta.read_text(encoding="utf-8"))["services"]
+    assert set(servicios) == {*PROCESOS_DE_LA_APP, "frontend", "nginx"}
+    refs = {
+        **{nombre: "${BACKEND_IMAGE_REF:-" for nombre in PROCESOS_DE_LA_APP},
+        "frontend": "${FRONTEND_IMAGE_REF:-",
+        "nginx": "${NGINX_IMAGE_REF:-",
+    }
+    for nombre, prefijo in refs.items():
+        servicio = servicios[nombre]
+        assert set(servicio) == {"image"}
+        assert str(servicio["image"]).startswith(prefijo)
+    backend_image = servicios["backend"]["image"]
+    for nombre in PROCESOS_DE_LA_APP:
+        assert servicios[nombre]["image"] == backend_image
+    assert str(servicios["nginx"]["image"]).startswith(
+        "${NGINX_IMAGE_REF:-ghcr.io/enriquemartinez26/shifty-nginx:${APP_VERSION:?"
+    )

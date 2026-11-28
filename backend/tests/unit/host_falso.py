@@ -85,12 +85,23 @@ if [ "$1" = compose ]; then
         for s in ${FAKE_SERVICES:-db redis_cache redis_state rabbitmq backend celery_worker celery_worker_interactive celery_beat frontend nginx}; do echo "$s"; done
         exit 0
       fi
+      if [ "$2" = --format ] && [ "$3" = json ]; then
+        printf '{"services":{"nginx":{"image":"%s"}}}\n' "${FAKE_NGINX_IMAGE:-nginx:1.30.7-alpine}"
+        exit 0
+      fi
       if [ "$2" = --images ]; then
         [ -z "${FAKE_CONFIG_IMAGES_FAIL_ON:-}" ] || [ "${FAKE_CONFIG_IMAGES_FAIL_ON}" != "${APP_VERSION:-}" ] || exit 1
         shift 2
         for s in "$@"; do
           case "$s" in
-            nginx) echo "${FAKE_NGINX_IMAGE:-nginx:1.30.7-alpine}" ;;
+            nginx)
+              if [ "${FAKE_CONFIG_IMAGES_DEPENDENCY_FIRST:-0}" = 1 ]; then
+                echo "${FAKE_CONFIG_DEPENDENCY_IMAGE:-ghcr.io/x/shifty-backend:$APP_VERSION}"
+              fi
+              echo "${FAKE_NGINX_IMAGE:-nginx:1.30.7-alpine}" ;;
+            backend|celery_worker|celery_worker_interactive|celery_beat)
+              echo "${BACKEND_IMAGE_REF:-ghcr.io/x/shifty-backend:$APP_VERSION}" ;;
+            frontend) echo "${FRONTEND_IMAGE_REF:-ghcr.io/x/shifty-frontend:$APP_VERSION}" ;;
             *) echo "ghcr.io/x/shifty-$s:$APP_VERSION" ;;
           esac
         done
@@ -109,7 +120,9 @@ if [ "$1" = compose ]; then
           exit 0 ;;
         *" frontend"*) cat "$ids_frontend" 2>/dev/null; exit 0 ;;
         *" db"*) [ -n "${FAKE_DB_DOWN:-}" ] || echo dbid; exit 0 ;;
-        *" nginx"*) echo nginxid; exit 0 ;;
+        *" nginx"*)
+          [ "${FAKE_NGINX_ABSENT:-0}" = 1 ] || echo nginxid
+          exit 0 ;;
         *) echo dbid; cat "$ids_backend" "$ids_frontend" 2>/dev/null; echo nginxid; exit 0 ;;
       esac ;;
     pull) exit "${FAKE_PULL_EXIT:-0}" ;;
@@ -123,10 +136,13 @@ if [ "$1" = compose ]; then
         # Compose may start existing stopped containers with their old image.
         rm -f "$FAKE_DIR/stopped_backend_ids"
         actuales=$(grep -c . "$ids_backend" 2>/dev/null || true)
-        n=${actuales:-0}
-        while [ "$n" -lt "$escala" ]; do
-          n=$((n + 1)); echo "new$n-$APP_VERSION" >> "$ids_backend"
+        n=$(cat "$FAKE_DIR/backend_counter" 2>/dev/null || printf '%s' "${actuales:-0}")
+        case "$n" in ''|*[!0-9]*) n=${actuales:-0} ;; esac
+        [ "$n" -ge "${actuales:-0}" ] || n=${actuales:-0}
+        while [ "${actuales:-0}" -lt "$escala" ]; do
+          n=$((n + 1)); actuales=$((actuales + 1)); echo "new$n-$APP_VERSION" >> "$ids_backend"
         done
+        printf '%s\n' "$n" > "$FAKE_DIR/backend_counter"
         exit "${FAKE_UP_BACKEND_EXIT:-0}"
       fi
       # Frontend: las replicas nuevas se llaman front-new<n>-<version>.
@@ -135,16 +151,23 @@ if [ "$1" = compose ]; then
       escala=$(printf '%s\n' "$*" | sed -n 's/.*--scale frontend=\([0-9]*\).*/\1/p')
       if [ -n "$escala" ]; then
         actuales=$(grep -c . "$ids_frontend" 2>/dev/null || true)
-        n=${actuales:-0}
-        while [ "$n" -lt "$escala" ]; do
-          n=$((n + 1)); echo "front-new$n-$APP_VERSION" >> "$ids_frontend"
+        n=$(cat "$FAKE_DIR/frontend_counter" 2>/dev/null || printf '%s' "${actuales:-0}")
+        case "$n" in ''|*[!0-9]*) n=${actuales:-0} ;; esac
+        [ "$n" -ge "${actuales:-0}" ] || n=${actuales:-0}
+        while [ "${actuales:-0}" -lt "$escala" ]; do
+          n=$((n + 1)); actuales=$((actuales + 1)); echo "front-new$n-$APP_VERSION" >> "$ids_frontend"
         done
+        printf '%s\n' "$n" > "$FAKE_DIR/frontend_counter"
         [ "${FAKE_UP_FRONTEND_FALLA_EN:-}" != "$APP_VERSION" ] || exit 1
         exit 0
       fi
       case "$*" in
         *" celery_worker "*)
           [ -z "${FAKE_UP_WORKERS_FAIL_ON:-}" ] || [ "${FAKE_UP_WORKERS_FAIL_ON}" != "$APP_VERSION" ] || exit 1 ;;
+      esac
+      case "$*" in
+        *"--force-recreate"*" nginx"*)
+          printf '%s\n' "${FAKE_EDGE_DESIRED_MODE:-legacy}" > "$FAKE_DIR/edge_mode" ;;
       esac
       exit "${FAKE_UP_EXIT:-0}" ;;
     exec)
@@ -197,17 +220,75 @@ case "$1" in
       echo "Error: No such image: $imagen" >&2
       exit 1
     fi
-    case "$*" in *.Id*) echo "${FAKE_IMAGE_ID:-sha256:igual}" ;; esac ;;
+    if [ -n "${FAKE_MISSING_REF:-}" ] && [ "$imagen" = "$FAKE_MISSING_REF" ]; then
+      echo "Error: No such image: $imagen" >&2
+      exit 1
+    fi
+    case "$*" in
+      *org.opencontainers.image.revision*) echo "${FAKE_SOURCE_SHA:-}" ;;
+      *com.shifty.release-id*) echo "${FAKE_RELEASE_TAG:-}" ;;
+      *RepoDigests*)
+        case "$imagen" in
+          "${FAKE_RUNNING_BACKEND_IMAGE_ID:-}") printf '%s\n' "${FAKE_BACKEND_REPO_DIGESTS:-}" ;;
+          "${FAKE_RUNNING_FRONTEND_IMAGE_ID:-}") printf '%s\n' "${FAKE_FRONTEND_REPO_DIGESTS:-}" ;;
+          *shifty-backend*) printf '%s\n' "${FAKE_BACKEND_REPO_DIGESTS:-}" ;;
+          *shifty-frontend*) printf '%s\n' "${FAKE_FRONTEND_REPO_DIGESTS:-}" ;;
+          *) echo "${FAKE_REPO_DIGESTS:-}" ;;
+        esac ;;
+      *.Id*)
+        case "$imagen" in
+          "${FAKE_RUNNING_BACKEND_IMAGE_ID:-}") echo "$imagen" ;;
+          "${FAKE_RUNNING_FRONTEND_IMAGE_ID:-}") echo "$imagen" ;;
+          "${FAKE_BOOTSTRAP_BACKEND_REF:-}") echo "${FAKE_RUNNING_BACKEND_IMAGE_ID:-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" ;;
+          "${FAKE_BOOTSTRAP_FRONTEND_REF:-}") echo "${FAKE_RUNNING_FRONTEND_IMAGE_ID:-sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}" ;;
+          *shifty-backend*) echo "${FAKE_BACKEND_IMAGE_ID:-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" ;;
+          *shifty-frontend*) echo "${FAKE_FRONTEND_IMAGE_ID:-sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}" ;;
+          *shifty-nginx*) echo "${FAKE_NGINX_IMAGE_ID:-${FAKE_IMAGE_ID:-sha256:igual}}" ;;
+          *) echo "${FAKE_IMAGE_ID:-sha256:igual}" ;;
+        esac ;;
+    esac ;;
+  create)
+    for imagen in "$@"; do :; done
+    if [ -n "${FAKE_BOOTSTRAP_FRONTEND_REF:-}" ] && [ "$imagen" = "$FAKE_BOOTSTRAP_FRONTEND_REF" ]; then
+      echo "${FAKE_BOOTSTRAP_ASSET_CONTAINER:-legacy-asset-container}"
+    else
+      echo "${FAKE_ASSET_CONTAINER:-asset-container}"
+    fi
+    exit 0 ;;
+  cp)
+    [ "${FAKE_DOCKER_CP_EXIT:-0}" = 0 ] || exit "$FAKE_DOCKER_CP_EXIT"
+    destino="$3"
+    mkdir -p "$destino"
+    case "$2" in
+      legacy-asset-container:*) origen="${FAKE_ASSET_SOURCE_BOOTSTRAP:-$FAKE_ASSET_SOURCE}" ;;
+      *) origen="$FAKE_ASSET_SOURCE" ;;
+    esac
+    cp -R "$origen/." "$destino/"
+    exit 0 ;;
   inspect)
     formato="$3"; shift 3
     for id in "$@"; do
       # Servicio por convencion de nombre: shifty-<servicio>-<n>.
       svc="${id%-[0-9]*}"; svc="${svc#shifty-}"
       case "$formato" in
-        *Config.Image*) echo "ghcr.io/x/shifty-backend:${FAKE_RUNNING_VERSION:-}" ;;
+        *com.shifty.edge-mode*)
+          modo=$(cat "$FAKE_DIR/edge_mode" 2>/dev/null || printf 'unknown')
+          case "$modo" in
+            retention-v1) echo 'retention-v1|mounted:false' ;;
+            legacy) echo '|' ;;
+            *) echo 'invalid|true' ;;
+          esac ;;
+        *Config.Image*)
+          case "$id" in
+            front*|*frontend*) if [ -n "${FAKE_RUNNING_VERSION:-}" ]; then echo "ghcr.io/enriquemartinez26/shifty-frontend:$FAKE_RUNNING_VERSION"; else echo "ghcr.io/x/shifty-frontend:"; fi ;;
+            *) if [ -n "${FAKE_RUNNING_VERSION:-}" ]; then echo "ghcr.io/enriquemartinez26/shifty-backend:$FAKE_RUNNING_VERSION"; else echo "ghcr.io/x/shifty-backend:"; fi ;;
+          esac ;;
         *compose.service*) echo "/$id $svc" ;;
         *Health*) echo "/$id ${FAKE_HEALTH:-healthy}" ;;
-        *.Image*) echo "${FAKE_RUNNING_IMAGE_ID:-sha256:igual}" ;;
+        *.Image*)
+          case "$id" in nginxid) cat "$FAKE_DIR/nginx_image_id" 2>/dev/null || echo "${FAKE_RUNNING_NGINX_IMAGE_ID:-sha256:igual}" ;;
+            front*|*frontend*) echo "${FAKE_RUNNING_FRONTEND_IMAGE_ID:-sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}" ;;
+            *) echo "${FAKE_RUNNING_BACKEND_IMAGE_ID:-${FAKE_RUNNING_IMAGE_ID:-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}}" ;; esac ;;
         *) echo "/$id" ;;
       esac
     done
@@ -814,8 +895,11 @@ def crear_host(tmp_path: Path) -> Host:
     backups = tmp_path / "backups"
     for d in (fake, bin_dir, repo, state, backups):
         d.mkdir()
+    (repo / "scripts").mkdir()
+    shutil.copy2(SCRIPTS / "release-assets.sh", repo / "scripts" / "release-assets.sh")
     _ejecutable(bin_dir / "docker", _DOCKER)
     _ejecutable(bin_dir / "curl", _CURL)
+    _ejecutable(bin_dir / "python3", '#!/bin/sh\nexec python "$@"\n')
     for nombre, variable in (
         ("rclone", "FAKE_RCLONE_EXIT"),
         ("sleep", "FAKE_SLEEP_EXIT"),
