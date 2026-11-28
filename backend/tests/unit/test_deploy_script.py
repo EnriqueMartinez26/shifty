@@ -280,7 +280,9 @@ def test_failed_atomic_previous_publication_preserves_rollback_target(
     assert result.returncode == 1, result.stderr
     assert "previous" in result.stderr
     assert not _hay(host.llamadas(), r"compose up")
-    assert {name: (state / name).read_bytes() for name in markers_before} == markers_before
+    assert {
+        name: (state / name).read_bytes() for name in markers_before
+    } == markers_before
     assert not list(state.glob("previous.*"))
 
 
@@ -305,9 +307,7 @@ def test_failed_mktemp_for_previous_preserves_markers_before_rollout(
         newline="\n",
     )
     failing_mktemp.chmod(0o755)
-    host.env["PATH"] = os.pathsep.join(
-        (str(failing_mktemp_dir), host.env["PATH"])
-    )
+    host.env["PATH"] = os.pathsep.join((str(failing_mktemp_dir), host.env["PATH"]))
 
     result = host.correr("deploy.sh", "deploy", APP_VERSION="v2", **_BASE_DEPLOY)
 
@@ -317,7 +317,9 @@ def test_failed_mktemp_for_previous_preserves_markers_before_rollout(
     assert not _hay(calls, r"docker compose pull")
     assert not _hay(calls, r"docker compose run")
     assert not _hay(calls, r"docker compose up")
-    assert {name: (state / name).read_bytes() for name in markers_before} == markers_before
+    assert {
+        name: (state / name).read_bytes() for name in markers_before
+    } == markers_before
     assert not list(state.glob("previous.*"))
 
 
