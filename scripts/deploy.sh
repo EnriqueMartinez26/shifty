@@ -135,6 +135,10 @@ RELEASE_ERROR=""
 EDGE_MODE_ERROR=""
 EDGE_DESIRED_MODE=""
 EDGE_RUNTIME_MODE=""
+EDGE_RUNTIME_ASSET_SOURCE=""
+EDGE_CONFIGURED_ASSET_SOURCE=""
+EDGE_RUNTIME_SOURCE_MISMATCH=0
+EDGE_CONFIG_STORE_MISMATCH=0
 
 digest_valido() {
   [[ "$1" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -190,7 +194,7 @@ leer_release() {
       *) RELEASE_ERROR="release descriptor contiene una clave desconocida: $clave"; return 1 ;;
     esac
   done <"$archivo"
-  if [ "$formato" = shifty-release-bootstrap-v1 ] && [ "$registro" = 1 ]; then
+  if [ "$formato" = shifty-release-bootstrap-v2 ] && [ "$registro" = 1 ]; then
     bootstrap=1
   elif [ "$formato" != shifty-release-v1 ]; then
     RELEASE_ERROR="release descriptor con formato no compatible"
@@ -206,11 +210,12 @@ leer_release() {
     return 1
   fi
   if [ "$bootstrap" = 1 ]; then
-    if [ "$lineas" != 10 ] || [ "$run_id" != 0 ] || [ "$run_attempt" != 0 ] ||
+    if [ "$lineas" != 11 ] || [ "$run_id" != 0 ] || [ "$run_attempt" != 0 ] ||
+      ! digest_valido "$nginx" ||
       ! [[ "$backend_id" =~ ^sha256:[0-9a-f]{64}$ ]] ||
       ! [[ "$frontend_id" =~ ^sha256:[0-9a-f]{64}$ ]] ||
       ! [[ "$asset_id" =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,179}$ ]] ||
-      [ "$asset_id" = .. ] || [ "$tag" != "$(bootstrap_release_tag "$sha" "$backend" "$frontend" "$backend_id" "$frontend_id" "$asset_id")" ]; then
+      [ "$asset_id" = .. ] || [ "$tag" != "$(bootstrap_release_tag "$sha" "$backend" "$frontend" "$nginx" "$backend_id" "$frontend_id" "$asset_id")" ]; then
       RELEASE_ERROR="registro bootstrap de release invalido o incompleto"
       return 1
     fi
@@ -401,6 +406,8 @@ BOOTSTRAP_BACKEND_REF=""
 BOOTSTRAP_FRONTEND_REF=""
 BOOTSTRAP_BACKEND_DIGEST=""
 BOOTSTRAP_FRONTEND_DIGEST=""
+BOOTSTRAP_NGINX_REF=""
+BOOTSTRAP_NGINX_DIGEST=""
 
 capturar_identidad_servicio() {
   BOOTSTRAP_ERROR=""
@@ -439,6 +446,7 @@ capturar_identidad_servicio() {
   case "$servicio" in
     backend) BOOTSTRAP_BACKEND_IMAGE_ID="$service_image_id"; BOOTSTRAP_BACKEND_REF="$digest_ref"; BOOTSTRAP_BACKEND_DIGEST="$BOOTSTRAP_IMAGE_DIGEST" ;;
     frontend) BOOTSTRAP_FRONTEND_IMAGE_ID="$service_image_id"; BOOTSTRAP_FRONTEND_REF="$digest_ref"; BOOTSTRAP_FRONTEND_DIGEST="$BOOTSTRAP_IMAGE_DIGEST" ;;
+    nginx) BOOTSTRAP_NGINX_REF="$digest_ref"; BOOTSTRAP_NGINX_DIGEST="$BOOTSTRAP_IMAGE_DIGEST" ;;
   esac
 }
 
@@ -457,6 +465,7 @@ bootstrap_release_anterior() {
   [ "$(head -n 1 "$estado_dir/current" 2>/dev/null || true)" = "$sha" ] || { BOOTSTRAP_ERROR=".deploy/current cambio durante la captura del release anterior"; return 1; }
   capturar_identidad_servicio backend "$sha" || return 1
   capturar_identidad_servicio frontend "$sha" || return 1
+  capturar_identidad_servicio nginx "$sha" || return 1
   backend_target="${BACKEND_IMAGE_REF:-}"
   frontend_target="${FRONTEND_IMAGE_REF:-}"
   nginx_target="${NGINX_IMAGE_REF:-}"
@@ -477,7 +486,7 @@ bootstrap_release_anterior() {
     }
   fi
   release_id="$(bootstrap_release_tag "$sha" "$BOOTSTRAP_BACKEND_DIGEST" "$BOOTSTRAP_FRONTEND_DIGEST" \
-    "$BOOTSTRAP_BACKEND_IMAGE_ID" "$BOOTSTRAP_FRONTEND_IMAGE_ID" "$frontend_asset_release_id")" || {
+    "$BOOTSTRAP_NGINX_DIGEST" "$BOOTSTRAP_BACKEND_IMAGE_ID" "$BOOTSTRAP_FRONTEND_IMAGE_ID" "$frontend_asset_release_id")" || {
     BOOTSTRAP_ERROR="no se pudo derivar la identidad del release previo"
     FRONTEND_IMAGE_REF="$frontend_target"
     return 1
@@ -486,8 +495,9 @@ bootstrap_release_anterior() {
   mkdir -p "$release_dir" || { BOOTSTRAP_ERROR="no se pudo crear $release_dir"; FRONTEND_IMAGE_REF="$frontend_target"; return 1; }
   temporary="$(mktemp "$release_dir/.bootstrap.XXXXXX")" || { BOOTSTRAP_ERROR="no se pudo preparar el registro bootstrap"; FRONTEND_IMAGE_REF="$frontend_target"; return 1; }
   if ! {
-    printf 'format=shifty-release-bootstrap-v1\nsource_sha=%s\nrun_id=0\nrun_attempt=0\nrelease_tag=%s\n' "$sha" "$release_id"
-    printf 'backend_digest=%s\nfrontend_digest=%s\n' "$BOOTSTRAP_BACKEND_DIGEST" "$BOOTSTRAP_FRONTEND_DIGEST"
+    printf 'format=shifty-release-bootstrap-v2\nsource_sha=%s\nrun_id=0\nrun_attempt=0\nrelease_tag=%s\n' "$sha" "$release_id"
+    printf 'backend_digest=%s\nfrontend_digest=%s\nnginx_digest=%s\n' \
+      "$BOOTSTRAP_BACKEND_DIGEST" "$BOOTSTRAP_FRONTEND_DIGEST" "$BOOTSTRAP_NGINX_DIGEST"
     printf 'backend_image_id=%s\nfrontend_image_id=%s\nfrontend_asset_release_id=%s\n' \
       "$BOOTSTRAP_BACKEND_IMAGE_ID" "$BOOTSTRAP_FRONTEND_IMAGE_ID" "$frontend_asset_release_id"
   } >"$temporary"; then
@@ -509,10 +519,10 @@ bootstrap_release_anterior() {
 
   BACKEND_IMAGE_REF="$BOOTSTRAP_BACKEND_REF"
   FRONTEND_IMAGE_REF="$BOOTSTRAP_FRONTEND_REF"
-  unset NGINX_IMAGE_REF
+  NGINX_IMAGE_REF="$BOOTSTRAP_NGINX_REF"
   if ! persistir_refs_compose; then
     BACKEND_IMAGE_REF="$backend_target"; FRONTEND_IMAGE_REF="$frontend_target"
-    [ -z "$nginx_target" ] || NGINX_IMAGE_REF="$nginx_target"
+    if [ -n "$nginx_target" ]; then NGINX_IMAGE_REF="$nginx_target"; else unset NGINX_IMAGE_REF; fi
     BOOTSTRAP_ERROR="no se pudieron persistir los pins exactos del release previo en .env"
     return 1
   fi
@@ -600,6 +610,26 @@ sys.stdout.write(image + "\n")
 ' "$service"
 }
 
+compose_asset_store_source() {
+  docker compose config --format json |
+    python3 -c '
+import json
+import sys
+
+try:
+    volumes = json.load(sys.stdin)["services"]["nginx"].get("volumes", [])
+except (KeyError, TypeError, json.JSONDecodeError):
+    raise SystemExit(1)
+matches = [volume for volume in volumes if
+           isinstance(volume, dict) and
+           volume.get("type") == "bind" and
+           volume.get("target") == "/var/www/shifty-assets"]
+if len(matches) != 1 or not isinstance(matches[0].get("source"), str):
+    raise SystemExit(1)
+sys.stdout.write(matches[0]["source"] + "\n")
+'
+}
+
 # The retention edge is one paired configuration: the Compose label/mount and
 # the Nginx marker/direct route must either all be present or all be absent.
 # Absence is a known legacy mode only when neither side declares retention.
@@ -638,7 +668,28 @@ modo_borde_config() {
 }
 
 modo_borde_runtime() {
-  local ids id info
+  local ids id info expected_store mount_details runtime_source runtime_read_only
+  EDGE_RUNTIME_ASSET_SOURCE=""
+  EDGE_RUNTIME_SOURCE_MISMATCH=0
+  EDGE_CONFIG_STORE_MISMATCH=0
+  expected_store="$(realpath -m -- "${ASSET_STORE_PATH:-/var/lib/shifty/release-assets}")" || {
+    EDGE_MODE_ERROR="no se pudo normalizar ASSET_STORE_PATH"
+    return 1
+  }
+  if [ "$EDGE_DESIRED_MODE" = retention-v1 ]; then
+    local compose_store
+    compose_store="$(compose_asset_store_source)" || {
+      EDGE_MODE_ERROR="no se pudo resolver el bind del asset store desde Compose"
+      EDGE_CONFIG_STORE_MISMATCH=1
+      return 1
+    }
+    if [ "$compose_store" != "$expected_store" ]; then
+      EDGE_MODE_ERROR="ASSET_STORE_PATH de los scripts no coincide con el bind efectivo de Compose; configure la misma ruta en /etc/shifty/ops.env"
+      EDGE_CONFIG_STORE_MISMATCH=1
+      return 1
+    fi
+  fi
+  EDGE_CONFIGURED_ASSET_SOURCE="$expected_store"
   if ! ids="$(docker compose ps -q "$DEPLOY_EDGE_SERVICE")"; then
     EDGE_MODE_ERROR="no se pudo inspeccionar el contenedor del borde"
     return 1
@@ -652,15 +703,92 @@ modo_borde_runtime() {
     EDGE_RUNTIME_MODE=inconsistent
     return 0
   fi
-  info="$(docker inspect -f '{{if eq (index .Config.Labels "com.shifty.edge-mode") "retention-v1"}}retention-v1{{end}}|{{range .Mounts}}{{if eq .Destination "/var/www/shifty-assets"}}mounted:{{.RW}}{{end}}{{end}}' "${ids[0]}")" || {
+  info="$(docker inspect -f '{{if eq (index .Config.Labels "com.shifty.edge-mode") "retention-v1"}}retention-v1{{end}}|{{range .Mounts}}{{if eq .Destination "/var/www/shifty-assets"}}mounted:{{.Source}}:{{.RW}}{{end}}{{end}}' "${ids[0]}")" || {
     EDGE_MODE_ERROR="no se pudo verificar el label y el montaje efectivo del borde"
     return 1
   }
   case "$info" in
-    'retention-v1|mounted:false') EDGE_RUNTIME_MODE=retention-v1 ;;
     '|') EDGE_RUNTIME_MODE=legacy-v1 ;;
+    retention-v1\|mounted:*)
+      mount_details="${info#retention-v1|mounted:}"
+      runtime_read_only="${mount_details##*:}"
+      runtime_source="${mount_details%:*}"
+      EDGE_RUNTIME_ASSET_SOURCE="$runtime_source"
+      if [ "$runtime_read_only" != false ]; then
+        EDGE_RUNTIME_MODE=inconsistent
+      elif [ "$runtime_source" = "$expected_store" ]; then
+        EDGE_RUNTIME_MODE=retention-v1
+      else
+        EDGE_RUNTIME_MODE=inconsistent
+        EDGE_RUNTIME_SOURCE_MISMATCH=1
+      fi ;;
     *) EDGE_RUNTIME_MODE=inconsistent ;;
   esac
+}
+
+verificar_assets_store_borde() {
+  local store="$1" manifest release marker app_release asset_release hay_manifests=0
+  local engine="$SHIFTY_DIR/scripts/release-assets.sh"
+  if [ ! -d "$store" ]; then
+    EDGE_MODE_ERROR="el asset store configurado no existe: $store"
+    return 1
+  fi
+  for manifest in "$store"/.manifests/*.manifest "$store"/.manifests/.*.manifest; do
+    [ -f "$manifest" ] || continue
+    [ ! -L "$manifest" ] || { EDGE_MODE_ERROR="manifest symlink rechazado en el asset store"; return 1; }
+    hay_manifests=1
+    release="${manifest##*/}"
+    release="${release%.manifest}"
+    if ! bash "$engine" verify "$store" "$release" >/dev/null 2>&1; then
+      EDGE_MODE_ERROR="el asset store configurado no verifica el manifest $release"
+      return 1
+    fi
+  done
+  for marker in current previous; do
+    app_release="$(head -n 1 "$estado_dir/$marker" 2>/dev/null || true)"
+    asset_release="$(head -n 1 "$estado_dir/frontend-$marker" 2>/dev/null || true)"
+    if [ -n "$app_release" ] && [ -z "$asset_release" ]; then
+      EDGE_MODE_ERROR="falta .deploy/frontend-$marker; no se cambiará el asset store"
+      return 1
+    fi
+    if [ -n "$asset_release" ] && [ ! -f "$store/.manifests/$asset_release.manifest" ]; then
+      EDGE_MODE_ERROR="el asset store configurado no contiene el manifest activo $asset_release"
+      return 1
+    fi
+  done
+  if [ "$hay_manifests" = 0 ] &&
+    { [ -e "$estado_dir/current" ] || [ -e "$estado_dir/previous" ]; }; then
+    EDGE_MODE_ERROR="el asset store no tiene manifests aunque hay releases aplicados"
+    return 1
+  fi
+}
+
+verificar_migracion_assets_borde() {
+  local source_store="$1" target_store="$2" manifest target_manifest release
+  if [ -z "$source_store" ] || [ ! -d "$source_store" ]; then
+    EDGE_MODE_ERROR="no se puede leer el asset store que usa el borde actual"
+    return 1
+  fi
+  verificar_assets_store_borde "$source_store" || return 1
+  [ -d "$target_store" ] || {
+    EDGE_MODE_ERROR="ASSET_STORE_PATH nuevo no existe; copie y verifique el asset store completo antes de cambiar el borde"
+    return 1
+  }
+  for manifest in "$source_store"/.manifests/*.manifest "$source_store"/.manifests/.*.manifest; do
+    [ -f "$manifest" ] || continue
+    release="${manifest##*/}"
+    release="${release%.manifest}"
+    target_manifest="$target_store/.manifests/$release.manifest"
+    if [ ! -f "$target_manifest" ] || [ -L "$target_manifest" ] ||
+      ! cmp -s -- "$manifest" "$target_manifest"; then
+      EDGE_MODE_ERROR="el asset store nuevo no conserva el manifest $release; se mantiene el borde actual"
+      return 1
+    fi
+  done
+  verificar_assets_store_borde "$target_store" || {
+    EDGE_MODE_ERROR="el asset store nuevo no verifica; se mantiene el borde actual ($EDGE_MODE_ERROR)"
+    return 1
+  }
 }
 
 hash_borde_config() {
@@ -1466,6 +1594,17 @@ cmd_edge() {
   local modo_deseado modo_runtime modo_aplicado recrea=0
   modo_borde_config || die "edge: $EDGE_MODE_ERROR; restaurar una pareja completa de Compose y Nginx"
   modo_deseado="$EDGE_DESIRED_MODE"
+  if modo_borde_runtime; then modo_runtime="$EDGE_RUNTIME_MODE"; else modo_runtime=unknown; fi
+  [ "$EDGE_CONFIG_STORE_MISMATCH" != 1 ] || die "edge: $EDGE_MODE_ERROR; no se recreará el borde con stores divergentes"
+  if [ "$modo_deseado" = retention-v1 ] && [ "$modo_runtime" != retention-v1 ]; then
+    if [ "$EDGE_RUNTIME_SOURCE_MISMATCH" = 1 ]; then
+      verificar_migracion_assets_borde "$EDGE_RUNTIME_ASSET_SOURCE" "$EDGE_CONFIGURED_ASSET_SOURCE" ||
+        die "edge: $EDGE_MODE_ERROR; restaure ASSET_STORE_PATH anterior o copie y verifique el asset store completo antes de reintentar"
+    else
+      verificar_assets_store_borde "$EDGE_CONFIGURED_ASSET_SOURCE" ||
+        die "edge: $EDGE_MODE_ERROR; no se cambiará el borde hasta que current y previous tengan manifests verificados"
+    fi
+  fi
   docker compose pull "$servicio" || die "edge: pull de $servicio fallo"
   imagen="$(compose_service_image "$servicio")" || die "edge: no pude resolver la imagen efectiva del servicio $servicio"
   deseada="$(docker image inspect -f '{{.Id}}' "$imagen")" || die "edge: falta la imagen $imagen"
@@ -1476,7 +1615,6 @@ cmd_edge() {
   huella="$(hash_borde_config)" || die "edge: no pude calcular la huella de la configuracion Nginx"
   anterior="$(cat "$estado_dir/edge-conf.sha256" 2>/dev/null || true)"
   modo_aplicado="$(head -n 1 "$estado_dir/edge-mode" 2>/dev/null || true)"
-  if modo_borde_runtime; then modo_runtime="$EDGE_RUNTIME_MODE"; else modo_runtime=unknown; fi
 
   [ "$deseada" = "$corriendo" ] || recrea=1
   [ "$huella" = "$anterior" ] || recrea=1

@@ -57,6 +57,7 @@ requiere_bash = pytest.mark.skipif(BASH is None, reason="hace falta bash")
 
 _DOCKER = r"""#!/bin/sh
 printf '%s\n' "docker $*" >> "$FAKE_DIR/calls"
+[ "$1" != compose ] || printf '%s\n' "${NGINX_IMAGE_REF:-}" >> "$FAKE_DIR/compose_nginx_refs"
 # FAKE_DOCKER_CUELGA=<subcomando>: el daemon no contesta (13/11: dockerd colgado
 # con "context deadline exceeded"). Duerme con el sleep real, no con el falso.
 if [ -n "${FAKE_DOCKER_CUELGA:-}" ] && [ "$1" = "$FAKE_DOCKER_CUELGA" ]; then
@@ -86,7 +87,13 @@ if [ "$1" = compose ]; then
         exit 0
       fi
       if [ "$2" = --format ] && [ "$3" = json ]; then
-        printf '{"services":{"nginx":{"image":"%s"}}}\n' "${FAKE_NGINX_IMAGE:-nginx:1.30.7-alpine}"
+        imagen="${NGINX_IMAGE_REF:-${FAKE_NGINX_IMAGE:-nginx:1.30.7-alpine}}"
+        if [ "${FAKE_EDGE_DESIRED_MODE:-legacy}" = retention-v1 ]; then
+          source="$(realpath -m -- "${FAKE_COMPOSE_ASSET_STORE_PATH:-${ASSET_STORE_PATH:-/var/lib/shifty/release-assets}}")"
+          printf '{"services":{"nginx":{"image":"%s","volumes":[{"type":"bind","source":"%s","target":"/var/www/shifty-assets","read_only":true}]}}}\n' "$imagen" "$source"
+        else
+          printf '{"services":{"nginx":{"image":"%s"}}}\n' "$imagen"
+        fi
         exit 0
       fi
       if [ "$2" = --images ]; then
@@ -98,7 +105,7 @@ if [ "$1" = compose ]; then
               if [ "${FAKE_CONFIG_IMAGES_DEPENDENCY_FIRST:-0}" = 1 ]; then
                 echo "${FAKE_CONFIG_DEPENDENCY_IMAGE:-ghcr.io/x/shifty-backend:$APP_VERSION}"
               fi
-              echo "${FAKE_NGINX_IMAGE:-nginx:1.30.7-alpine}" ;;
+              echo "${NGINX_IMAGE_REF:-${FAKE_NGINX_IMAGE:-nginx:1.30.7-alpine}}" ;;
             backend|celery_worker|celery_worker_interactive|celery_beat)
               echo "${BACKEND_IMAGE_REF:-ghcr.io/x/shifty-backend:$APP_VERSION}" ;;
             frontend) echo "${FRONTEND_IMAGE_REF:-ghcr.io/x/shifty-frontend:$APP_VERSION}" ;;
@@ -167,7 +174,12 @@ if [ "$1" = compose ]; then
       esac
       case "$*" in
         *"--force-recreate"*" nginx"*)
-          printf '%s\n' "${FAKE_EDGE_DESIRED_MODE:-legacy}" > "$FAKE_DIR/edge_mode" ;;
+          printf '%s\n' "${FAKE_EDGE_DESIRED_MODE:-legacy}" > "$FAKE_DIR/edge_mode"
+          if [ "${FAKE_EDGE_DESIRED_MODE:-legacy}" = retention-v1 ]; then
+            realpath -m -- "${ASSET_STORE_PATH:-/var/lib/shifty/release-assets}" > "$FAKE_DIR/edge_mount_source"
+          else
+            rm -f "$FAKE_DIR/edge_mount_source"
+          fi ;;
       esac
       exit "${FAKE_UP_EXIT:-0}" ;;
     exec)
@@ -231,19 +243,22 @@ case "$1" in
         case "$imagen" in
           "${FAKE_RUNNING_BACKEND_IMAGE_ID:-}") printf '%s\n' "${FAKE_BACKEND_REPO_DIGESTS:-}" ;;
           "${FAKE_RUNNING_FRONTEND_IMAGE_ID:-}") printf '%s\n' "${FAKE_FRONTEND_REPO_DIGESTS:-}" ;;
+          "${FAKE_RUNNING_NGINX_IMAGE_ID:-}") printf '%s\n' "${FAKE_NGINX_REPO_DIGESTS:-}" ;;
           *shifty-backend*) printf '%s\n' "${FAKE_BACKEND_REPO_DIGESTS:-}" ;;
           *shifty-frontend*) printf '%s\n' "${FAKE_FRONTEND_REPO_DIGESTS:-}" ;;
+          *shifty-nginx*) printf '%s\n' "${FAKE_NGINX_REPO_DIGESTS:-}" ;;
           *) echo "${FAKE_REPO_DIGESTS:-}" ;;
         esac ;;
       *.Id*)
         case "$imagen" in
           "${FAKE_RUNNING_BACKEND_IMAGE_ID:-}") echo "$imagen" ;;
           "${FAKE_RUNNING_FRONTEND_IMAGE_ID:-}") echo "$imagen" ;;
+          "${FAKE_RUNNING_NGINX_IMAGE_ID:-}") echo "$imagen" ;;
           "${FAKE_BOOTSTRAP_BACKEND_REF:-}") echo "${FAKE_RUNNING_BACKEND_IMAGE_ID:-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" ;;
           "${FAKE_BOOTSTRAP_FRONTEND_REF:-}") echo "${FAKE_RUNNING_FRONTEND_IMAGE_ID:-sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}" ;;
           *shifty-backend*) echo "${FAKE_BACKEND_IMAGE_ID:-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" ;;
           *shifty-frontend*) echo "${FAKE_FRONTEND_IMAGE_ID:-sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}" ;;
-          *shifty-nginx*) echo "${FAKE_NGINX_IMAGE_ID:-${FAKE_IMAGE_ID:-sha256:igual}}" ;;
+          *shifty-nginx*) echo "${FAKE_RUNNING_NGINX_IMAGE_ID:-${FAKE_NGINX_IMAGE_ID:-${FAKE_IMAGE_ID:-sha256:igual}}}" ;;
           *) echo "${FAKE_IMAGE_ID:-sha256:igual}" ;;
         esac ;;
     esac ;;
@@ -274,12 +289,14 @@ case "$1" in
         *com.shifty.edge-mode*)
           modo=$(cat "$FAKE_DIR/edge_mode" 2>/dev/null || printf 'unknown')
           case "$modo" in
-            retention-v1) echo 'retention-v1|mounted:false' ;;
+            retention-v1)
+              source=$(cat "$FAKE_DIR/edge_mount_source" 2>/dev/null || printf '%s' "${FAKE_EDGE_MOUNT_SOURCE:-/var/lib/shifty/release-assets}")
+              echo "retention-v1|mounted:$source:false" ;;
             legacy) echo '|' ;;
             *) echo 'invalid|true' ;;
           esac ;;
         *Config.Image*)
-          case "$id" in
+          case "$id" in nginxid) if [ -n "${FAKE_RUNNING_VERSION:-}" ]; then echo "ghcr.io/enriquemartinez26/shifty-nginx:$FAKE_RUNNING_VERSION"; else echo "ghcr.io/x/shifty-nginx:"; fi ;;
             front*|*frontend*) if [ -n "${FAKE_RUNNING_VERSION:-}" ]; then echo "ghcr.io/enriquemartinez26/shifty-frontend:$FAKE_RUNNING_VERSION"; else echo "ghcr.io/x/shifty-frontend:"; fi ;;
             *) if [ -n "${FAKE_RUNNING_VERSION:-}" ]; then echo "ghcr.io/enriquemartinez26/shifty-backend:$FAKE_RUNNING_VERSION"; else echo "ghcr.io/x/shifty-backend:"; fi ;;
           esac ;;

@@ -362,19 +362,33 @@ Every step logs to stderr with a UTC timestamp. Failures send an alert through `
 
 ## 4. Rollback (`scripts/deploy.sh rollback`)
 
-Rollback uses `.deploy/previous` together with `.deploy/previous-release`, restores the exact backend/frontend/nginx digest tuple and asset manifest identity, then runs the health gate **without migrating**. It does not bounce between versions. The preflight skips disk, backup and Quality checks so it remains usable while GitHub is down. If the original digest is unavailable both remotely and locally, rollback alerts and refuses before changing services or markers; it never falls back to a republished SHA tag.
+Rollback uses `.deploy/previous` together with `.deploy/previous-release`, restores the exact backend/frontend/nginx digest tuple and asset manifest identity, then runs the health gate **without migrating**. It does not bounce between versions. The preflight skips disk, backup and Quality checks so it remains usable while GitHub is down. If an original digest is unavailable both remotely and locally, rollback alerts and refuses before changing services or markers; it never falls back to a republished SHA tag.
+
+When the first deploy encounters a legacy release without a release record, bootstrap now captures immutable GHCR digests for the running backend, frontend, and Nginx images. If any active image has no matching RepoDigest, bootstrap fails before migration or service changes; do not replace that identity with the mutable source-SHA tag.
 
 If the pull fails (GHCR down, token expired), the rollback continues with the local images, but only if every previous `image:tag` is still on the host. If one is missing it alerts and exits 2 without touching anything: there is nothing to roll back to, and a person decides.
 
 ## 4b. The edge (`make deploy-edge`)
 
-nginx is recreated only by `scripts/deploy.sh edge`, and only when something changed: the id of its image (after `pull nginx`) differs from the running container's, or the sha256 of `nginx/nginx.prod.conf` differs from the one recorded in `.deploy/edge-conf.sha256` on the last run. A conf change needs a recreate, not just a reload: the conf is a single-file bind mount, and when `git pull` replaces the file the container keeps seeing the old inode. Recreating the edge drops every connection for a moment; do it outside peak hours. With nothing changed it only runs `nginx -t && nginx -s reload`. Before recreating, it validates the new config with `docker compose run --rm --no-deps -T nginx nginx -t`: an ephemeral container with the same image and mounts, while the current edge keeps serving. If that fails, the run aborts without recreating or reloading and without recording the new hash, so the current edge stays up and the next `edge` run tries again.
+nginx is recreated only by `scripts/deploy.sh edge`, when its image id, Nginx config, retention mode, or effective asset-store bind source changes. A conf change needs a recreate, not just a reload: the conf is a single-file bind mount, and when `git pull` replaces the file the container keeps seeing the old inode. Recreating the edge drops every connection for a moment; do it outside peak hours. With nothing changed it only runs `nginx -t && nginx -s reload`. Before recreating, it validates the new config with `docker compose run --rm --no-deps -T nginx nginx -t`: an ephemeral container with the same image and mounts, while the current edge keeps serving. If that fails, the run aborts without recreating or reloading and without recording the new hash, so the current edge stays up and the next `edge` run tries again.
 
 ### Supported edge states and recovery
 
-The script accepts only two complete, positively verified states: **retention active** (Compose declares the read-only asset bind and mode label, Nginx declares the direct asset route, and the running edge matches that pair) or **legacy recovery** (both files omit the retention pair and `edge` has applied that configuration). A partial pair, failed inspection, or mismatch between desired files and the running edge is **inconsistent**: deploy and rollback stop without changing application services or success markers. Do not treat a missing mount alone as proof of legacy mode.
+The script accepts only two complete, positively verified states: **retention active** (Compose declares the read-only asset bind and mode label, Nginx declares the direct asset route, and the running edge matches that pair and its effective `ASSET_STORE_PATH`) or **legacy recovery** (both files omit the retention pair and `edge` has applied that configuration). A partial pair, failed inspection, or mismatch between desired files, the asset-store path used by scripts, and the running edge is **inconsistent**: deploy and rollback stop without changing application services or success markers. Do not treat a missing mount alone as proof of legacy mode.
 
 In legacy recovery, the existing asset store and manifests remain intact, the legacy Nginx proxy serves the SPA assets, and app deploy/rollback still verify the release identity and assets. Asset-store GC is paused until retention is active again. `.env` keeps `docker-compose.release.yml` and the digest pins for every backend process, frontend and Nginx, so restoring the edge files does not select a mutable application tag.
+
+Treat `ASSET_STORE_PATH` as a coordinated deploy setting. Keep the same value in `/etc/shifty/ops.env` (used by deploy/rollback and exported to Compose) so asset imports, verification and the Nginx bind resolve to one directory. If changing the path, pause deploy/GC, choose a new empty directory, copy the **entire** old store including `.manifests` without deleting or overwriting the source, then update `ASSET_STORE_PATH` in `ops.env` and run `edge`. The command verifies every source manifest against the copy and checks every referenced asset before recreating Nginx. If it refuses, the old edge, store and markers stay in place: restore the old `ASSET_STORE_PATH` and rerun `edge`, or complete the copy and retry. Keep the old store until the new edge has been checked; do not run GC during migration.
+
+```bash
+OLD_STORE=/var/lib/shifty/release-assets
+NEW_STORE=/var/lib/shifty/release-assets-migrated
+test ! -e "$NEW_STORE" # use a new empty path; never overwrite another store
+mkdir -p "$NEW_STORE"
+cp -a "$OLD_STORE"/. "$NEW_STORE"/
+# Update ASSET_STORE_PATH in /etc/shifty/ops.env to $NEW_STORE, then:
+bash scripts/deploy.sh edge
+```
 
 To recover the edge, use one trusted commit that contains the pre-retention Nginx/Compose pair and preserves the deployed #325/#326 behavior. Restore **only these two paths**, then apply the pair; do not reset the branch, restore an older `scripts/deploy.sh`, edit `.deploy/*` markers by hand, or delete the asset store:
 
@@ -385,11 +399,14 @@ bash scripts/deploy.sh edge
 bash scripts/deploy.sh rollback
 ```
 
-The edge marker and config hash are written only after successful validation, recreation and reload. A subsequent production deploy still needs its `release.env` descriptor. To reactivate retention after that deploy, first verify the current asset manifest, restore both retained configuration files from the same verified release-assets commit, then run `edge`:
+The edge marker and config hash are written only after successful validation, recreation and reload. A subsequent production deploy still needs its `release.env` descriptor. To reactivate retention after that deploy, verify the current and previous asset manifests, restore both retained configuration files from the same verified release-assets commit, then run `edge`:
 
 ```bash
 STORE=/var/lib/shifty/release-assets # use the configured ASSET_STORE_PATH if it differs
 bash scripts/release-assets.sh verify "$STORE" "$(cat .deploy/frontend-current)"
+if [ -s .deploy/frontend-previous ]; then
+  bash scripts/release-assets.sh verify "$STORE" "$(cat .deploy/frontend-previous)"
+fi
 RETENTION_CONFIG_REF=<verified-commit-with-the-retention-edge-pair>
 git restore --source="$RETENTION_CONFIG_REF" -- docker-compose.prod.yml nginx/nginx.prod.conf
 bash scripts/deploy.sh edge
