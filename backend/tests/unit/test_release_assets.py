@@ -125,8 +125,6 @@ def test_prepare_rejects_symlinked_store_subdirectories(
     assert not list(outside.iterdir())
 
 
-
-
 @pytest.mark.parametrize("subcommand", ["store", "prepare"])
 def test_rejects_store_symlink_dot_suffix_without_mutating_target(
     tmp_path: Path, subcommand: str
@@ -146,7 +144,9 @@ def test_rejects_store_symlink_dot_suffix_without_mutating_target(
 
     assert result.returncode == 1
     assert "symlink" in result.stderr
-    assert {path.name: path.read_bytes() for path in real_store.iterdir()} == before_target
+    assert {
+        path.name: path.read_bytes() for path in real_store.iterdir()
+    } == before_target
     assert linked_store.is_symlink()
 
 
