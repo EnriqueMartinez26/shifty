@@ -1706,3 +1706,22 @@ def test_rollback_health_failure_alert_names_the_actionable_cause(host: Host) ->
     assert "unhealthy" in alerts[0].lower(), alerts
     assert "docker compose ps" in resultado.stderr
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+
+
+def test_rollback_nginx_reload_failure_alert_names_the_actionable_cause(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v2")
+    (host.repo / ".deploy" / "previous").write_text("v1\n", encoding="utf-8")
+
+    resultado = host.correr(
+        "deploy.sh", "rollback", FAKE_NGINX_EXIT="1", **_BASE_DEPLOY
+    )
+
+    assert resultado.returncode == 2
+    alertas = [line for line in resultado.stderr.splitlines() if "ALERTA:" in line]
+    assert len(alertas) == 1, alertas
+    assert "nginx -t o reload fallo" in alertas[0].lower(), alertas
+    assert "docker compose ps" in resultado.stderr
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v2"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"

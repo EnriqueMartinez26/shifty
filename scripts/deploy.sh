@@ -491,7 +491,8 @@ frontend_gradual() {
   # momento; proxy_connect_timeout 2s (nginx.prod.conf) cubre los requests
   # que lleguen antes.
   if ! recargar_nginx; then
-    log "$DEPLOY_FRONTEND_SERVICE: nginx -t o reload fallo despues de bajar la replica vieja"
+    DEPLOY_FAILURE_CAUSE="$DEPLOY_FRONTEND_SERVICE: nginx -t o reload fallo despues de bajar la replica vieja"
+    log "$DEPLOY_FAILURE_CAUSE"
     return 2
   fi
 }
@@ -596,7 +597,7 @@ desplegar_version() {
     return 2
   fi
   backend_gradual || { DEPLOY_FAILURE_CAUSE="backend rollout fallo"; return 1; }
-  frontend_gradual || { DEPLOY_FAILURE_CAUSE="frontend rollout fallo"; return 1; }
+  frontend_gradual || { [ -n "$DEPLOY_FAILURE_CAUSE" ] || DEPLOY_FAILURE_CAUSE="frontend rollout fallo"; return 1; }
   resto_de_la_app || { DEPLOY_FAILURE_CAUSE="fallo la recreacion de los workers"; return 1; }
   recargar_nginx || { DEPLOY_FAILURE_CAUSE="el borde no recargo (nginx -t o nginx -s reload)"; return 1; }
   escribir_marcador current "$version" || { DEPLOY_FAILURE_CAUSE="no se pudo escribir .deploy/current"; return 1; }
