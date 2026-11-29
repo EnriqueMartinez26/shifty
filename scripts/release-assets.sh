@@ -14,8 +14,42 @@ Usage: $0 <command> <args>
   store STORE
   prepare STORE
   validate STORE ASSET_DIR
+  release-id SOURCE_SHA IMAGE_ID OCI_REF
+
+SOURCE_SHA is a full Git SHA; IMAGE_ID is the Docker config ID.
+OCI_REF must be an explicit registry/repository@sha256:digest, never a tag.
 EOF
   exit 1
+}
+
+valid_oci_ref() {
+  local ref="$1" repository="${1%%@*}"
+  local registry="${repository%%/*}"
+  local host='[a-z0-9]+([.-][a-z0-9]+)*(:[0-9]{1,5})?'
+  local component='[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*'
+  # A bare first component is a Docker Hub namespace, not an explicit host.
+  [[ "$registry" == localhost || "$registry" == *.* || "$registry" == *:* ]] || return 1
+  [[ "${#repository}" -le 255 &&
+    "$ref" =~ ^$host(/$component)+@sha256:[a-f0-9]{64}$ ]]
+}
+
+check_build_identity() {
+  local source_sha="$1" image_id="$2" oci_ref="$3"
+  [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]] ||
+    die "invalid source SHA: expected a full lowercase Git SHA"
+  [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] ||
+    die "invalid Docker image ID: expected sha256: plus 64 lowercase hex digits"
+  valid_oci_ref "$oci_ref" ||
+    die "invalid OCI reference: expected registry/repository@sha256:<64 lowercase hex digits>, not a tag"
+}
+
+build_release_id() {
+  local hash
+  check_build_identity "$@"
+  hash="$(printf '%s\n' "$@" | sha256sum)" || die "could not hash the build identity"
+  hash="${hash%% *}"
+  [[ "$hash" =~ ^[a-f0-9]{64}$ ]] || die "invalid hash for build identity"
+  printf 'build-%s\n' "$hash"
 }
 
 normalize_store() {
@@ -118,6 +152,10 @@ case "${1:-}" in
     ;;
   validate)
     cmd_validate "${@:2}"
+    ;;
+  release-id)
+    [[ "$#" = 4 ]] || usage
+    build_release_id "$2" "$3" "$4"
     ;;
   *) usage ;;
 esac
