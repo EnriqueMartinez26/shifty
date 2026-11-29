@@ -293,6 +293,31 @@ IMAGE_ID = "sha256:" + "b" * 64
 OCI_REF = "ghcr.io/example/frontend@sha256:" + "c" * 64
 
 
+def _manifest_fixture(
+    tmp_path: Path, *, legacy: bool = False
+) -> tuple[Path, str, Path]:
+    store = tmp_path / "store"
+    (store / "assets").mkdir(parents=True)
+    (store / ".manifests").mkdir()
+    payload = b"console.log('immutable');\n"
+    asset = store / "assets" / "app.js"
+    asset.write_bytes(payload)
+    asset.chmod(0o444)
+    identity = f"{SOURCE_SHA}\n{IMAGE_ID}\n{OCI_REF}\n"
+    release = (
+        "legacy" if legacy else "build-" + hashlib.sha256(identity.encode()).hexdigest()
+    )
+    text = f"shifty-assets-v{1 if legacy else 2}\nrelease={release}\nimage={IMAGE_ID}\nimported_at=1\n"
+    if not legacy:
+        text += f"source_sha={SOURCE_SHA}\noci_ref={OCI_REF}\n"
+    text += f"file_count=1\ntotal_bytes={len(payload)}\nfiles_begin\n"
+    text += f"{hashlib.sha256(payload).hexdigest()}\t{len(payload)}\tapp.js\n"
+    manifest = store / ".manifests" / f"{release}.manifest"
+    manifest.write_text(text, encoding="utf-8", newline="\n")
+    manifest.chmod(0o444)
+    return store, release, manifest
+
+
 def test_release_id_binds_source_image_and_oci_reference(tmp_path: Path) -> None:
     results = [
         _helper(tmp_path, "release-id", source, image, ref)
@@ -326,3 +351,144 @@ def test_release_id_rejects_unverifiable_identity(
     result = _helper(tmp_path, "release-id", source, image, ref)
     assert result.returncode == 1
     assert result.stdout == ""
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_manifest_identity_and_verification(tmp_path: Path, legacy: bool) -> None:
+    store, release, manifest = _manifest_fixture(tmp_path, legacy=legacy)
+    before = manifest.read_bytes()
+    result = _helper(tmp_path, "identity", store.as_posix(), release)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (
+        f"release={release}\nsource_sha={'-' if legacy else SOURCE_SHA}\n"
+        f"image={IMAGE_ID}\noci_ref={'-' if legacy else OCI_REF}\n"
+    )
+    for expected in [[], [IMAGE_ID] if legacy else [IMAGE_ID, OCI_REF]]:
+        verified = _helper(tmp_path, "verify", store.as_posix(), release, *expected)
+        assert verified.returncode == 0, verified.stderr
+        assert verified.stdout == ""
+        assert verified.stderr == f"release-assets: verificado {release}\n"
+    assert manifest.read_bytes() == before
+    assert not (store / ".staging").exists()
+    assert not (store / ".lock").exists()
+
+
+@pytest.mark.parametrize(
+    "legacy,expected,diagnostic",
+    [
+        (False, [IMAGE_ID], "requires both IMAGE_ID and OCI_REF"),
+        (False, ["sha256:" + "d" * 64, OCI_REF], "artifact mismatch"),
+        (False, [IMAGE_ID, OCI_REF[:-64] + "d" * 64], "artifact mismatch"),
+        (True, [IMAGE_ID, OCI_REF], "no recorded OCI reference"),
+    ],
+)
+def test_manifest_rejects_unbound_or_wrong_artifact(
+    tmp_path: Path, legacy: bool, expected: list[str], diagnostic: str
+) -> None:
+    store, release, manifest = _manifest_fixture(tmp_path, legacy=legacy)
+    before = manifest.read_bytes()
+    result = _helper(tmp_path, "verify", store.as_posix(), release, *expected)
+    assert result.returncode == 1
+    assert diagnostic in result.stderr
+    assert manifest.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "old,new,diagnostic",
+    [
+        ("shifty-assets-v2", "shifty-assets-v3", "unsupported manifest format"),
+        ("image=", "wrong=", "missing image"),
+        (SOURCE_SHA, "d" * 40, "does not match its build identity"),
+        ("imported_at=1", "imported_at=-1", "cabecera invalida"),
+        ("file_count=1", "file_count=2", "conteo/tamano"),
+        ("total_bytes=26", "total_bytes=27", "conteo/tamano"),
+        ("app.js", "../app.js", "ruta invalida"),
+        ("app.js", "missing.js", "asset ausente"),
+        ("files_begin\n", "files_begin\nnot-an-entry\n", "sin tabuladores"),
+    ],
+)
+def test_manifest_rejects_corruption(
+    tmp_path: Path, old: str, new: str, diagnostic: str
+) -> None:
+    store, release, manifest = _manifest_fixture(tmp_path)
+    original = manifest.read_text(encoding="utf-8")
+    assert old in original
+    manifest.chmod(0o644)
+    manifest.write_text(original.replace(old, new), encoding="utf-8", newline="\n")
+    manifest.chmod(0o444)
+    before = manifest.read_bytes()
+    result = _helper(tmp_path, "verify", store.as_posix(), release)
+    assert result.returncode == 1
+    assert diagnostic in result.stderr
+    assert manifest.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "mutation,diagnostic",
+    [
+        ("writable-manifest", "manifest modificable"),
+        ("writable-asset", "asset ausente"),
+        ("tampered-asset", "asset ausente"),
+        ("duplicate", "duplicate asset path"),
+    ],
+)
+def test_manifest_rejects_mutable_or_duplicated_content(
+    tmp_path: Path, mutation: str, diagnostic: str
+) -> None:
+    store, release, manifest = _manifest_fixture(tmp_path)
+    target = (
+        manifest
+        if mutation in {"writable-manifest", "duplicate"}
+        else store / "assets" / "app.js"
+    )
+    target.chmod(0o644)
+    if mutation == "tampered-asset":
+        target.write_bytes(b"tampered")
+    elif mutation == "duplicate":
+        content = manifest.read_text(encoding="utf-8")
+        manifest.write_text(
+            content + content.splitlines()[-1] + "\n", encoding="utf-8", newline="\n"
+        )
+    if mutation in {"tampered-asset", "duplicate"}:
+        target.chmod(0o444)
+    result = _helper(tmp_path, "verify", store.as_posix(), release)
+    assert result.returncode == 1
+    assert diagnostic in result.stderr
+
+
+@pytest.mark.parametrize("command", ["identity", "verify"])
+def test_manifest_reader_does_not_create_missing_store(
+    tmp_path: Path, command: str
+) -> None:
+    store = tmp_path / "missing-store"
+    result = _helper(tmp_path, command, store.as_posix(), "release")
+    assert result.returncode == 1
+    assert "asset store invalido" in result.stderr
+    assert not store.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows NTFS lacks POSIX directory modes")
+@pytest.mark.parametrize("command", ["identity", "verify"])
+def test_manifest_reader_rejects_private_asset_root(
+    tmp_path: Path, command: str
+) -> None:
+    store, release, _ = _manifest_fixture(tmp_path)
+    public = store / "assets"
+    public.chmod(0o700)
+    before = {
+        path.relative_to(store): path.read_bytes()
+        for path in store.rglob("*")
+        if path.is_file()
+    }
+    result = _helper(tmp_path, command, store.as_posix(), release)
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "directorio de asset inseguro: app.js" in result.stderr
+    assert {
+        path.relative_to(store): path.read_bytes()
+        for path in store.rglob("*")
+        if path.is_file()
+    } == before
+    assert public.stat().st_mode & 0o777 == 0o700
+    assert not (store / ".staging").exists()
+    assert not (store / ".lock").exists()
