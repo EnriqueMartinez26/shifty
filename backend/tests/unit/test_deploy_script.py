@@ -1690,3 +1690,19 @@ def test_backup_dir_que_no_se_puede_crear_sugiere_root_deploy_0750(
 
     assert resultado.returncode != 0
     assert "install -d -o root -g deploy -m 0750" in resultado.stderr
+
+
+def test_rollback_health_failure_alert_names_the_actionable_cause(host: Host) -> None:
+    _preparar_deploy(host, actual="v2")
+    (host.repo / ".deploy" / "previous").write_text("v1\n", encoding="utf-8")
+
+    resultado = host.correr(
+        "deploy.sh", "rollback", FAKE_HEALTH="unhealthy", **_BASE_DEPLOY
+    )
+
+    assert resultado.returncode == 2
+    alerts = [line for line in resultado.stderr.splitlines() if "ALERTA:" in line]
+    assert len(alerts) == 1, alerts
+    assert "unhealthy" in alerts[0].lower(), alerts
+    assert "docker compose ps" in resultado.stderr
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"

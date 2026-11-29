@@ -119,6 +119,8 @@ cd "$SHIFTY_DIR"
 estado_dir="$SHIFTY_DIR/.deploy"
 lock="$estado_dir/lock"
 
+DEPLOY_FAILURE_CAUSE=""
+
 # --- utilidades -------------------------------------------------------------
 
 tomar_lock() {
@@ -546,7 +548,8 @@ compuerta() {
     enfermos="$(docker inspect -f '{{.Name}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' $ids |
       awk '$2 == "unhealthy" { sub("^/", "", $1); print $1 }' | tr '\n' ' ')"
     if [ -n "${enfermos// /}" ]; then
-      log "compuerta: contenedores unhealthy: $enfermos"
+      DEPLOY_FAILURE_CAUSE="compuerta: contenedores unhealthy: $enfermos"
+      log "$DEPLOY_FAILURE_CAUSE"
       return 1
     fi
   fi
@@ -555,12 +558,14 @@ compuerta() {
   # publicadores: el OTP y los jobs se quedan esperando aunque /ready conteste.
   local alarmas
   if ! alarmas="$(docker compose exec -T rabbitmq rabbitmq-diagnostics -q alarms --formatter json 2>&1)"; then
-    log "compuerta: no se pudo consultar las alarmas de rabbitmq: $alarmas"
+    DEPLOY_FAILURE_CAUSE="compuerta: no se pudo consultar las alarmas de rabbitmq: $alarmas"
+    log "$DEPLOY_FAILURE_CAUSE"
     return 1
   fi
   alarmas="$(printf '%s' "$alarmas" | tr -d '[:space:]')"
   if ! rabbitmq_sin_alarmas "$alarmas"; then
-    log "compuerta: rabbitmq tiene alarmas activas (o una salida que no se entiende): $alarmas"
+    DEPLOY_FAILURE_CAUSE="compuerta: rabbitmq tiene alarmas activas (o una salida que no se entiende): $alarmas"
+    log "$DEPLOY_FAILURE_CAUSE"
     return 1
   fi
 
@@ -569,7 +574,8 @@ compuerta() {
   total="$(printf '%s\n' "$lineas" | grep -c '"s":' || true)"
   errores="$(printf '%s\n' "$lineas" | grep -cE '"s":"?5[0-9]{2}' || true)"
   if [ "$errores" -ge "$DEPLOY_GATE_MIN_5XX" ] && [ $((errores * 1000)) -gt $((total * 5)) ]; then
-    log "compuerta: 5xx $errores de $total en $DEPLOY_GATE_LOG_WINDOW (> 0,5 %)"
+    DEPLOY_FAILURE_CAUSE="compuerta: 5xx $errores de $total en $DEPLOY_GATE_LOG_WINDOW (> 0,5 %)"
+    log "$DEPLOY_FAILURE_CAUSE"
     return 1
   fi
   log "compuerta: ok ($fallos fallos sueltos, 5xx $errores/$total)"
@@ -580,6 +586,7 @@ compuerta() {
 # pull + backend + resto + reload + compuerta, sin migrar.
 desplegar_version() {
   local version="$1" etiqueta="$2"
+  DEPLOY_FAILURE_CAUSE=""
   export APP_VERSION="$version"
   # shellcheck disable=SC2086
   docker compose pull $DEPLOY_SERVICES || log "$etiqueta: pull fallo; sigo solo si las imagenes de $version estan locales"
@@ -588,12 +595,12 @@ desplegar_version() {
       "Sin pull y sin las imagenes en el host no hay a que volver. No se toco nada."
     return 2
   fi
-  backend_gradual || return 1
-  frontend_gradual || return 1
-  resto_de_la_app || return 1
-  recargar_nginx || return 1
-  escribir_marcador current "$version" || return 1
-  compuerta
+  backend_gradual || { DEPLOY_FAILURE_CAUSE="backend rollout fallo"; return 1; }
+  frontend_gradual || { DEPLOY_FAILURE_CAUSE="frontend rollout fallo"; return 1; }
+  resto_de_la_app || { DEPLOY_FAILURE_CAUSE="fallo la recreacion de los workers"; return 1; }
+  recargar_nginx || { DEPLOY_FAILURE_CAUSE="el borde no recargo (nginx -t o nginx -s reload)"; return 1; }
+  escribir_marcador current "$version" || { DEPLOY_FAILURE_CAUSE="no se pudo escribir .deploy/current"; return 1; }
+  compuerta || { [ -n "$DEPLOY_FAILURE_CAUSE" ] || DEPLOY_FAILURE_CAUSE="fallo la compuerta"; return 1; }
 }
 
 cmd_rollback() {
@@ -608,7 +615,7 @@ cmd_rollback() {
     return 0
   fi
   [ "$codigo" = 2 ] && return 2
-  alert "deploy: el ROLLBACK a $anterior tambien fallo la compuerta" \
+  alert "deploy: el ROLLBACK a $anterior fallo: ${DEPLOY_FAILURE_CAUSE:-causa no identificada}" \
     "Intervenir a mano: docker compose ps; docker compose logs --tail 200 backend nginx"
   return 2
 }
