@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import time
+from concurrent.futures import ThreadPoolExecutor
 import os
 import subprocess
 from pathlib import Path
@@ -492,3 +494,219 @@ def test_manifest_reader_rejects_private_asset_root(
     assert public.stat().st_mode & 0o777 == 0o700
     assert not (store / ".staging").exists()
     assert not (store / ".lock").exists()
+
+
+def _import_tree(tmp_path: Path, release: str) -> Path:
+    source = tmp_path / release
+    (source / "fonts").mkdir(parents=True)
+    (source / "shared.js").write_bytes(b"shared\n")
+    (source / f"chunk-{release}.js").write_bytes(release.encode())
+    (source / "fonts" / f"{release}.woff2").write_bytes(release.encode())
+    return source
+
+
+def _stored_bytes(store: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(store).as_posix(): path.read_bytes()
+        for folder in ("assets", ".manifests")
+        for path in (store / folder).rglob("*")
+        if path.is_file()
+    }
+
+
+def _import_assets(
+    tmp_path: Path, store: Path, source: Path, release: str = "A", **kwargs
+):
+    return _helper(
+        tmp_path,
+        "import",
+        store.as_posix(),
+        release,
+        IMAGE_ID,
+        source.as_posix(),
+        **kwargs,
+    )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+def test_import_coexists_is_idempotent_and_preserves_readers(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    first = _import_tree(tmp_path, "A")
+    for release, source in [("A", first), ("B", _import_tree(tmp_path, "B"))]:
+        result = _import_assets(tmp_path, store, source, release)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == ""
+        verified = _helper(tmp_path, "verify", store.as_posix(), release, IMAGE_ID)
+        assert verified.returncode == 0, verified.stderr
+    before = _stored_bytes(store)
+    repeated = _import_assets(tmp_path, store, first)
+    assert repeated.returncode == 0, repeated.stderr
+    assert "ya estaba importado" in repeated.stderr
+    assert _stored_bytes(store) == before
+    assert len(list((store / ".manifests").iterdir())) == 2
+    assert not list((store / ".staging").iterdir())
+
+
+@pytest.mark.parametrize("collision", ["asset", "manifest"])
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+def test_import_collision_preserves_every_published_byte(
+    tmp_path: Path, collision: str
+) -> None:
+    store = tmp_path / "store"
+    first = _import_tree(tmp_path, "A")
+    assert _import_assets(tmp_path, store, first).returncode == 0
+    second = _import_tree(tmp_path, "B")
+    if collision == "asset":
+        (second / "shared.js").write_bytes(b"different bytes")
+    before = _stored_bytes(store)
+    result = _import_assets(
+        tmp_path, store, second, "B" if collision == "asset" else "A"
+    )
+    assert result.returncode == 1
+    assert (
+        "colision" in result.stderr
+        if collision == "asset"
+        else "different assets" in result.stderr
+    )
+    assert _stored_bytes(store) == before
+    assert not list((store / ".staging").iterdir())
+
+
+@pytest.mark.parametrize("failure", ["asset", "manifest", "copy", "tamper"])
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+def test_import_failure_recovers_without_deleting_existing_records(
+    tmp_path: Path, failure: str
+) -> None:
+    store = tmp_path / "store"
+    assert _import_assets(tmp_path, store, _import_tree(tmp_path, "A")).returncode == 0
+    before = _stored_bytes(store)
+    hook = tmp_path / "failure.sh"
+    hook.write_text(
+        "calls=0\nln() {\n calls=$((calls + 1))\n"
+        + (
+            ' case "${!#}" in *.manifest) return 71;; esac\n'
+            if failure == "manifest"
+            else ""
+        )
+        + (' [ "$calls" -ne 2 ] || return 73\n' if failure == "asset" else "")
+        + ' command ln "$@"\n}\n'
+        + ("cp() { return 74; }\n" if failure == "copy" else "")
+        + (
+            'cp() { command cp "$@"; printf changed >>"${!#}"; }\n'
+            if failure == "tamper"
+            else ""
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+    result = _import_assets(
+        tmp_path,
+        store,
+        _import_tree(tmp_path, "B"),
+        "B",
+        env={"BASH_ENV": hook.as_posix()},
+    )
+    assert result.returncode != 0
+    assert _stored_bytes(store) == before
+    assert not list((store / ".staging").iterdir())
+    recovered = _import_assets(tmp_path, store, tmp_path / "B", "B")
+    assert recovered.returncode == 0, recovered.stderr
+
+
+@pytest.mark.parametrize(
+    "invalid", ["dotfile", "symlink", "fifo", "release", "reserved"]
+)
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+def test_import_rejects_unsafe_input_before_publication(
+    tmp_path: Path, invalid: str
+) -> None:
+    store = tmp_path / "store"
+    source = _import_tree(tmp_path, "A")
+    release = "../escape" if invalid == "release" else "A"
+    if invalid == "reserved":
+        release = "build-" + "a" * 64
+    elif invalid == "dotfile":
+        (source / ".env").write_bytes(b"private")
+    elif invalid == "symlink":
+        try:
+            (source / "alias.js").symlink_to(source / "shared.js")
+        except OSError as exc:
+            pytest.skip(f"Symlink creation unavailable: {exc}")
+    elif invalid == "fifo":
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("FIFO files require POSIX")
+        os.mkfifo(source / "pipe")
+    result = _import_assets(tmp_path, store, source, release)
+    assert result.returncode == 1
+    assert result.stdout == ""
+    diagnostic = {
+        "dotfile": "ruta de asset invalida",
+        "symlink": "symlink rechazado",
+        "fifo": "no regular",
+        "release": "release invalido",
+        "reserved": "build release IDs",
+    }[invalid]
+    assert diagnostic in result.stderr
+    assert _stored_bytes(store) == {}
+    assert not list((store / ".staging").glob("*"))
+
+
+def test_import_requires_locking_before_publishing(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    source = _import_tree(tmp_path, "A")
+    hook = tmp_path / "no-flock.sh"
+    hook.write_text(
+        'command() { [ "$*" != "-v flock" ] || return 1; builtin command "$@"; }\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    result = _import_assets(tmp_path, store, source, env={"BASH_ENV": hook.as_posix()})
+    assert result.returncode == 1
+    assert "flock es obligatorio" in result.stderr
+    assert _stored_bytes(store) == {}
+    assert not list((store / ".staging").iterdir())
+    assert not (store / ".lock").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+def test_import_serializes_writers_and_readers_see_only_verified_releases(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "store"
+    assert _import_assets(tmp_path, store, _import_tree(tmp_path, "A")).returncode == 0
+    ready, resume = tmp_path / "ready", tmp_path / "resume"
+    hook = tmp_path / "pause.sh"
+    hook.write_text(
+        'ln() { case "${!#}" in *.manifest)\n'
+        f' touch "{ready}"; while [ ! -e "{resume}" ]; do sleep 0.05; done;;\n'
+        ' esac; command ln "$@"; }\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    source = _import_tree(tmp_path, "B")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(
+            _import_assets,
+            tmp_path,
+            store,
+            source,
+            "B",
+            env={"BASH_ENV": hook.as_posix()},
+        )
+        try:
+            for _ in range(100):
+                if ready.exists() or first.done():
+                    break
+                time.sleep(0.05)
+            assert ready.exists()
+            second = pool.submit(_import_assets, tmp_path, store, source, "B")
+            time.sleep(0.1)
+            assert not second.done()
+            assert _helper(tmp_path, "verify", store.as_posix(), "A").returncode == 0
+            assert _helper(tmp_path, "verify", store.as_posix(), "B").returncode == 1
+        finally:
+            resume.touch()
+        assert first.result().returncode == 0
+        assert second.result().returncode == 0
+    assert _helper(tmp_path, "verify", store.as_posix(), "B").returncode == 0
+    assert not list((store / ".staging").iterdir())
