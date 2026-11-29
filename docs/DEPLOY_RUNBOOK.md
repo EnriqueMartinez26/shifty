@@ -362,6 +362,14 @@ Every step logs to stderr with a UTC timestamp. Failures send an alert through `
 
 `APP_VERSION=$(cat .deploy/previous)`, then steps 4 and 6-10 **without migrating**. It does not rewrite `.deploy/previous`, so running it twice does not bounce between versions. Preflight skips the disk, backup and Quality checks: it is the emergency path, and it must work with GitHub down.
 
+Before pulling, manual rollback requires a readable, non-empty `.deploy/previous`
+containing a valid image tag and a successful emergency preflight. A failed
+precondition emits exactly one rollback alert with the cause and exits 1 without
+changing services or release markers. Compose service/database query failures
+also stop the rollback; partial output is not accepted as a successful query.
+Correct the reported precondition before retrying. Automatic rollback keeps its
+existing deploy/rollback alert ownership and does not rerun preflight.
+
 If the pull fails (GHCR down, token expired), the rollback continues with the local images, but only if every previous `image:tag` is still on the host. If one is missing it alerts and exits 2 without touching anything: there is nothing to roll back to, and a person decides.
 
 ## 4b. The edge (`make deploy-edge`)

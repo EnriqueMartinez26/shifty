@@ -1860,3 +1860,98 @@ def test_unreadable_running_version_stops_before_pull(host: Host, failure: str) 
     assert (host.repo / ".deploy/previous").read_text().strip() == "v0"
     assert not (host.repo / ".deploy/current").exists()
     assert (host.fake / "backend_ids").read_text().split() == ["old1", "old2"]
+
+
+@pytest.mark.parametrize(
+    ("failure", "extra", "cause"),
+    [
+        ("missing", {}, "previous"),
+        ("empty", {}, "previous"),
+        ("unreadable", {}, "previous"),
+        ("invalid", {}, "tag valido"),
+        ("compose-file", {"COMPOSE_FILE": "docker-compose.yml"}, "COMPOSE_FILE"),
+        ("version", {"FAKE_COMPOSE_VERSION": "2.23.3"}, "2.24"),
+        ("config", {"FAKE_CONFIG_EXIT": "1"}, "config no valida"),
+        ("services", {"FAKE_SERVICES": "db backend nginx"}, "celery_worker"),
+        ("database", {"FAKE_DB_DOWN": "1"}, "db"),
+        ("health-url", {"DEPLOY_HEALTH_URL": "", "DOMAIN": ""}, "DOMAIN"),
+        ("backup-dir", {}, "install -d"),
+        ("services-query", {}, "listar los servicios"),
+        ("database-query", {}, "confirmar que db"),
+    ],
+)
+def test_manual_rollback_precondition_alert_preserves_state(
+    host: Host, failure: str, extra: dict[str, str], cause: str
+) -> None:
+    _preparar_deploy(host, actual="v2")
+    previous = host.repo / ".deploy" / "previous"
+    if failure == "unreadable":
+        previous.mkdir()
+    elif failure != "missing":
+        previous.write_text(
+            {"empty": "", "invalid": "../v1\n"}.get(failure, "v1\n"),
+            encoding="utf-8",
+            newline="\n",
+        )
+    if failure == "backup-dir":
+        blocked = host.raiz / "not-a-directory"
+        blocked.write_text("blocked\n", encoding="utf-8", newline="\n")
+        extra = {"BACKUP_DIR": (blocked / "backups").as_posix()}
+    if failure in {"services-query", "database-query"}:
+        docker = host.raiz / "bin" / "docker"
+        command = "config --services" if failure == "services-query" else "ps -q db"
+        output = (
+            "db redis_cache redis_state rabbitmq backend celery_worker "
+            "celery_worker_interactive celery_beat frontend nginx"
+            if failure == "services-query"
+            else "dbid"
+        )
+        docker.write_text(
+            docker.read_text(encoding="utf-8").replace(
+                "#!/bin/sh\n",
+                f'#!/bin/sh\nif [ "$*" = "compose {command}" ]; then\n'
+                f'  printf "%s\\n" "{output}"; exit 9\nfi\n',
+                1,
+            ),
+            encoding="utf-8",
+            newline="\n",
+        )
+    tracked = [
+        host.repo / ".deploy" / "current",
+        host.fake / "backend_ids",
+        host.fake / "frontend_ids",
+    ]
+    if previous.is_file():
+        tracked.append(previous)
+    before = {path: path.read_bytes() for path in tracked}
+
+    result = host.correr("deploy.sh", "rollback", **(_BASE_DEPLOY | extra))
+
+    assert result.returncode == 1, result.stderr
+    alerts = [line for line in result.stderr.splitlines() if "ALERTA:" in line]
+    assert len(alerts) == 1, result.stderr
+    assert "ROLLBACK" in alerts[0] and cause in alerts[0], alerts
+    assert "No se modificaron los servicios ni los marcadores" in result.stderr
+    assert not _hay(host.llamadas(), r"compose (pull|run|up|exec)")
+    assert {path: path.read_bytes() for path in tracked} == before
+    assert previous.is_dir() if failure == "unreadable" else not previous.is_dir()
+    assert previous.exists() == (failure != "missing")
+    assert not (host.repo / ".deploy" / "lock").exists()
+
+
+@pytest.mark.parametrize("command", ["deploy", "preflight"])
+def test_other_commands_keep_preflight_failure_without_rollback_alert(
+    host: Host, command: str
+) -> None:
+    _con_previous(host, actual="v2", previa="v1")
+    before = (host.repo / ".deploy" / "current").read_bytes()
+
+    result = host.correr(
+        "deploy.sh", command, APP_VERSION="v3", FAKE_CONFIG_EXIT="1", **_BASE_DEPLOY
+    )
+
+    assert result.returncode == 1, result.stderr
+    assert "config no valida" in result.stderr
+    assert "ALERTA:" not in result.stderr
+    assert not _hay(host.llamadas(), r"compose (pull|run|up|exec)")
+    assert (host.repo / ".deploy" / "current").read_bytes() == before

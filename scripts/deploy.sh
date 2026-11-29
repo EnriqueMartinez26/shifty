@@ -338,6 +338,12 @@ corridas_de_quality() {
   '
 }
 
+# Return failures to the caller without bypassing its alert ownership.
+fallo_preflight() {
+  DEPLOY_FAILURE_CAUSE="$*"
+  log "ERROR: $*"
+}
+
 preflight() {
   local completo="$1"
 
@@ -347,39 +353,62 @@ preflight() {
   # igual sirve y se avisa, en vez de frenar el deploy. 0750: el deploy corre
   # como `deploy` y lee last-success (docs/DEPLOY_RUNBOOK.md §1).
   if [ ! -d "$BACKUP_DIR" ]; then
-    mkdir -p "$BACKUP_DIR" ||
-      die "preflight: no se pudo crear $BACKUP_DIR (crearlo como root: install -d -o root -g deploy -m 0750 $BACKUP_DIR)"
+    if ! mkdir -p "$BACKUP_DIR"; then
+      fallo_preflight "preflight: no se pudo crear $BACKUP_DIR (crearlo como root: install -d -o root -g deploy -m 0750 $BACKUP_DIR)"
+      return 1
+    fi
     chmod 0750 "$BACKUP_DIR" 2>/dev/null || log "preflight: no pude dejar $BACKUP_DIR en 0750"
     log "preflight: cree $BACKUP_DIR"
   fi
 
   local archivos
-  archivos="$(compose_file_efectivo)"
+  archivos="$(compose_file_efectivo)" || archivos=""
   case ":$archivos:" in
     *":$DEPLOY_PROD_COMPOSE:"* | *"/$DEPLOY_PROD_COMPOSE:"*) ;;
-    *) die "preflight: COMPOSE_FILE (${archivos:-vacio}) no incluye $DEPLOY_PROD_COMPOSE; fijarlo en el .env del servidor (docs/DEPLOY_RUNBOOK.md §1)" ;;
+    *)
+      fallo_preflight "preflight: COMPOSE_FILE (${archivos:-vacio}) no incluye $DEPLOY_PROD_COMPOSE; fijarlo en el .env del servidor (docs/DEPLOY_RUNBOOK.md §1)"
+      return 1 ;;
   esac
 
   local version
   version="$(docker compose version --short 2>/dev/null || true)"
   version="${version#v}"
   if [ -z "$version" ] || ! version_mayor_o_igual "$version" "$DEPLOY_MIN_COMPOSE"; then
-    die "preflight: Docker Compose ${version:-?} < 2.24: no entiende \`!reset\` y publicaria los puertos internos (docs/RELEASE_CHECKLIST.md)"
+    fallo_preflight "preflight: Docker Compose ${version:-?} < 2.24: no entiende \`!reset\` y publicaria los puertos internos (docs/RELEASE_CHECKLIST.md)"
+    return 1
   fi
-  docker compose config -q || die "preflight: docker compose config no valida (COMPOSE_FILE en el .env del servidor?)"
+  if ! docker compose config -q; then
+    fallo_preflight "preflight: docker compose config no valida (COMPOSE_FILE en el .env del servidor?)"
+    return 1
+  fi
 
   local servicios s
-  servicios=" $(docker compose config --services | tr '\n' ' ') "
+  if ! servicios="$(docker compose config --services | tr '\n' ' ')"; then
+    fallo_preflight "preflight: no se pudieron listar los servicios de docker compose"
+    return 1
+  fi
+  servicios=" $servicios "
   for s in $DEPLOY_SERVICES; do
     case "$servicios" in
       *" $s "*) ;;
-      *) die "preflight: el servicio $s no existe en el compose; ajustar DEPLOY_SERVICES" ;;
+      *)
+        fallo_preflight "preflight: el servicio $s no existe en el compose; ajustar DEPLOY_SERVICES"
+        return 1 ;;
     esac
   done
-  if [ -z "$(docker compose ps -q db)" ]; then
-    die "preflight: la base (servicio db) no esta corriendo; el deploy no la levanta (--no-deps)"
+  local base
+  if ! base="$(docker compose ps -q db)"; then
+    fallo_preflight "preflight: no se pudo confirmar que db esta corriendo; revisar docker compose ps -q db"
+    return 1
   fi
-  [ -n "$DEPLOY_HEALTH_URL" ] || die "preflight: falta DOMAIN (o DEPLOY_HEALTH_URL) para la compuerta"
+  if [ -z "$base" ]; then
+    fallo_preflight "preflight: la base (servicio db) no esta corriendo; el deploy no la levanta (--no-deps)"
+    return 1
+  fi
+  if [ -z "$DEPLOY_HEALTH_URL" ]; then
+    fallo_preflight "preflight: falta DOMAIN (o DEPLOY_HEALTH_URL) para la compuerta"
+    return 1
+  fi
 
   [ "$completo" = 1 ] || return 0
 
@@ -614,6 +643,22 @@ desplegar_version() {
   compuerta || { [ -n "$DEPLOY_FAILURE_CAUSE" ] || DEPLOY_FAILURE_CAUSE="fallo la compuerta"; return 1; }
 }
 
+# Only the manual entry point runs preflight; automatic rollback already has
+# a target saved by deploy under the lock and retains its existing alert owner.
+preparar_rollback() {
+  if ! APP_VERSION="$(head -n 1 "$estado_dir/previous" 2>/dev/null)" || [ -z "$APP_VERSION" ]; then
+    DEPLOY_FAILURE_CAUSE="rollback: no hay version anterior legible en $estado_dir/previous"
+    return 1
+  fi
+  case "$APP_VERSION" in
+    *[!A-Za-z0-9_.-]*)
+      DEPLOY_FAILURE_CAUSE="rollback: la version en .deploy/previous no es un tag valido"
+      return 1 ;;
+  esac
+  export APP_VERSION
+  preflight 0 || return 1
+}
+
 cmd_rollback() {
   local anterior
   anterior="$(head -n 1 "$estado_dir/previous" 2>/dev/null || true)"
@@ -745,12 +790,11 @@ case "${1:-deploy}" in
   edge) cmd_edge ;;
   rollback)
     tomar_lock
-    # El compose de produccion exige APP_VERSION hasta para `config`: el
-    # preflight ya corre con la version a la que se vuelve.
-    APP_VERSION="$(head -n 1 "$estado_dir/previous" 2>/dev/null || true)"
-    [ -n "$APP_VERSION" ] || die "rollback: no hay version anterior en $estado_dir/previous"
-    export APP_VERSION
-    preflight 0
+    if ! preparar_rollback; then
+      alert "deploy: el ROLLBACK manual fallo: $DEPLOY_FAILURE_CAUSE" \
+        "No se modificaron los servicios ni los marcadores en este intento. Corregir la precondicion indicada antes de reintentar."
+      exit 1
+    fi
     cmd_rollback
     ;;
   preflight) preflight 1 ;;
