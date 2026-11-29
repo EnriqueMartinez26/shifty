@@ -16,19 +16,21 @@
 #      con DEPLOY_GITHUB_TOKEN si el repo es privado; `workflow_dispatch` de
 #      build-images.yml publica sin esa compuerta). El rollback no pregunta:
 #      es el camino de emergencia.
-#   2. Guarda la version que corre hoy en .deploy/previous, salvo en un
-#      redeploy del mismo sha: ahi previous queda como estaba.
-#   3. `pull` de las imagenes de APP_VERSION y verificacion de que cada
+#   2. `pull` de las imagenes de APP_VERSION y verificacion de que cada
 #      `imagen:tag` quedo local (las construye CI:
 #      .github/workflows/build-images.yml). El VPS NUNCA construye: todo `up`
 #      lleva --no-build y --remove-orphans (un servicio renombrado, como
 #      `redis` -> `redis_cache`/`redis_state`, dejaba vivo el contenedor viejo
 #      con su puerto). `run` no tiene --no-build en ninguna version de
 #      Compose (ver `migrar`).
-#   4. MIGRA ANTES DE RECREAR, con el codigo viejo sirviendo:
+#   3. MIGRA ANTES DE RECREAR, con el codigo viejo sirviendo:
 #      `compose run --rm --no-deps backend alembic upgrade head`. Por eso las
 #      migraciones son expand/contract (CLAUDE.md §3): el codigo viejo tiene
 #      que funcionar contra el esquema nuevo.
+#   4. Guarda en `.deploy/previous` la version que corre hoy, solo despues de
+#      un pull y una migracion exitosos. En un redeploy del mismo sha previous
+#      queda como estaba. Asi un fallo anterior al rollout preserva el destino
+#      de rollback que ya existia.
 #   5. Backend y frontend graduales (los dos servicios detras del borde):
 #      levanta las replicas nuevas AL LADO de las viejas (`--no-recreate
 #      --scale`), espera que esten sanas (`--wait`), deja que nginx las
@@ -138,9 +140,9 @@ version_en_curso() {
   fi
   # Primer deploy con este script: el tag de la imagen del backend que corre.
   local id imagen
-  id="$(docker compose ps -q "$DEPLOY_BACKEND_SERVICE" | head -n 1)"
+  id="$(docker compose ps -q "$DEPLOY_BACKEND_SERVICE" | head -n 1)" || return 1
   [ -n "$id" ] || return 0
-  imagen="$(docker inspect -f '{{.Config.Image}}' "$id")"
+  imagen="$(docker inspect -f '{{.Config.Image}}' "$id")" || return 1
   case "$imagen" in *:*) printf '%s\n' "${imagen##*:}" ;; esac
 }
 
@@ -509,13 +511,19 @@ resto_de_la_app() {
 # Cada `imagen:tag` que va a correr tiene que estar local: sin esto, un pull
 # a medias terminaba en un `up` que construia o que fallaba a mitad de camino.
 imagenes_locales() {
-  local imagen faltan=""
+  local imagen imagenes faltan=""
   # shellcheck disable=SC2086
-  for imagen in $(docker compose config --images $DEPLOY_SERVICES); do
+  if ! imagenes="$(docker compose config --images $DEPLOY_SERVICES)" || [ -z "$imagenes" ]; then
+    DEPLOY_FAILURE_CAUSE="no se pudieron verificar las imagenes locales (docker compose config --images)"
+    log "$DEPLOY_FAILURE_CAUSE"
+    return 1
+  fi
+  for imagen in $imagenes; do
     docker image inspect "$imagen" >/dev/null 2>&1 || faltan="$faltan $imagen"
   done
   if [ -n "$faltan" ]; then
-    log "faltan imagenes locales:$faltan"
+    DEPLOY_FAILURE_CAUSE="faltan imagenes locales:$faltan"
+    log "$DEPLOY_FAILURE_CAUSE"
     return 1
   fi
 }
@@ -633,21 +641,25 @@ cmd_deploy() {
   # toca previous: pisarlo con ese mismo sha perdia el destino del rollback
   # (2026-10-12, produccion: previous paso de a203ee54 a 494f5072).
   local anterior redeploy=0
-  anterior="$(version_en_curso)"
+  anterior="$(version_en_curso)" ||
+    die "deploy: no se pudo identificar la version en curso; revisar .deploy/current y docker compose ps"
   if [ -n "$anterior" ] && [ "$anterior" = "$nueva" ]; then
     redeploy=1
     log "deploy: redeploy de la misma version $nueva; previous sigue en $(head -n 1 "$estado_dir/previous" 2>/dev/null || echo '(ninguna)')"
-  elif [ -n "$anterior" ]; then
-    escribir_marcador previous "$anterior" ||
-      die "deploy: no se pudo escribir .deploy/previous; revisar permisos y espacio en .deploy. No se recreo ningun servicio."
   fi
   log "deploy: ${anterior:-(sin version previa)} -> $nueva"
 
   export APP_VERSION="$nueva"
   # shellcheck disable=SC2086
   docker compose pull $DEPLOY_SERVICES || die "deploy: pull de $nueva fallo (la imagen esta publicada en GHCR? docker login ghcr.io?)"
-  imagenes_locales || die "deploy: despues del pull faltan imagenes de $nueva; no se migra ni se recrea nada"
-  migrar
+  imagenes_locales || die "deploy: $DEPLOY_FAILURE_CAUSE; no se migra ni se recrea nada"
+  migrar || die "deploy: fallo la migracion a head; revisar la salida de Alembic. No se recreo ningun servicio."
+
+  # Un fallo antes del rollout conserva el destino de rollback que ya existia.
+  if [ -n "$anterior" ] && [ "$redeploy" = 0 ]; then
+    escribir_marcador previous "$anterior" ||
+      die "deploy: no se pudo escribir .deploy/previous; revisar permisos y espacio en .deploy. No se recreo ningun servicio."
+  fi
 
   if ! backend_gradual; then
     alert "deploy $nueva: el backend nuevo no quedo sano" "Siguen sirviendo las replicas de ${anterior:-antes}. La migracion ya corrio (expand/contract)."

@@ -314,8 +314,8 @@ def test_failed_mktemp_for_previous_preserves_markers_before_rollout(
     assert result.returncode == 1, result.stderr
     assert "no se pudo escribir .deploy/previous" in result.stderr
     calls = host.llamadas()
-    assert not _hay(calls, r"docker compose pull")
-    assert not _hay(calls, r"docker compose run")
+    assert _hay(calls, r"docker compose pull")
+    assert _hay(calls, r"docker compose run")
     assert not _hay(calls, r"docker compose up")
     assert {
         name: (state / name).read_bytes() for name in markers_before
@@ -1774,3 +1774,89 @@ def test_automatic_rollback_health_failure_emits_two_actionable_alerts(
     assert "/api/ops/health/ready" in alertas[1]
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+
+
+@pytest.mark.parametrize(
+    ("extra", "phase"),
+    [
+        ({"FAKE_PULL_EXIT": "1"}, "pull"),
+        ({"FAKE_MIGRATE_EXIT": "1"}, "migracion"),
+        ({"FAKE_MISSING_TAG": "v2"}, "imagenes"),
+    ],
+    ids=["pull", "migration", "missing-image"],
+)
+def test_deploy_failure_before_rollout_preserves_the_rollback_target(
+    host: Host, extra: dict[str, str], phase: str
+) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+    state = host.repo / ".deploy"
+    before = {name: (state / name).read_bytes() for name in ("current", "previous")}
+
+    result = host.correr(
+        "deploy.sh", "deploy", APP_VERSION="v2", **_BASE_DEPLOY, **extra
+    )
+
+    assert result.returncode == 1, result.stderr
+    assert phase in result.stderr
+    assert not _hay(host.llamadas(), r"compose up")
+    assert not re.findall(r"^.*ALERTA.*$", result.stderr, re.MULTILINE)
+    assert {name: (state / name).read_bytes() for name in before} == before
+    assert (host.fake / "backend_ids").read_text().split() == ["old1", "old2"]
+    assert not (state / "lock").exists()
+
+
+@pytest.mark.parametrize("command", ["deploy", "rollback"])
+@pytest.mark.parametrize("image_output", ["exit 1", "exit 0"], ids=["error", "empty"])
+def test_image_enumeration_failure_never_applies_a_version(
+    host: Host, command: str, image_output: str
+) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+    docker = host.raiz / "bin/docker"
+    source = docker.read_text(encoding="utf-8")
+    source = source.replace(
+        'if [ "$2" = --images ]; then',
+        f'if [ "$2" = --images ]; then\n        {image_output}',
+        1,
+    )
+    docker.write_text(source, encoding="utf-8", newline="\n")
+
+    result = host.correr("deploy.sh", command, APP_VERSION="v2", **_BASE_DEPLOY)
+
+    assert result.returncode == (1 if command == "deploy" else 2), result.stderr
+    assert "docker compose config --images" in result.stderr
+    calls = host.llamadas()
+    assert not _hay(calls, r"compose (run|up)")
+    assert len(re.findall(r"^.*ALERTA.*$", result.stderr, re.MULTILINE)) == (
+        1 if command == "rollback" else 0
+    )
+    assert (host.repo / ".deploy/current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy/previous").read_text().strip() == "v0"
+    assert (host.fake / "backend_ids").read_text().split() == ["old1", "old2"]
+
+
+@pytest.mark.parametrize("failure", ["ps", "inspect"])
+def test_unreadable_running_version_stops_before_pull(host: Host, failure: str) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+    (host.repo / ".deploy/current").unlink()
+    extra = {}
+    if failure == "inspect":
+        extra["FAKE_INSPECT_EXIT"] = "1"
+    else:
+        docker = host.raiz / "bin/docker"
+        source = docker.read_text(encoding="utf-8").replace(
+            '*" backend"*) cat "$ids_backend" 2>/dev/null; exit 0 ;;',
+            '*" backend"*) exit 1 ;;',
+            1,
+        )
+        docker.write_text(source, encoding="utf-8", newline="\n")
+
+    result = host.correr(
+        "deploy.sh", "deploy", APP_VERSION="v2", **_BASE_DEPLOY, **extra
+    )
+
+    assert result.returncode == 1, result.stderr
+    assert "no se pudo identificar la version en curso" in result.stderr
+    assert not _hay(host.llamadas(), r"compose (pull|run|up)")
+    assert (host.repo / ".deploy/previous").read_text().strip() == "v0"
+    assert not (host.repo / ".deploy/current").exists()
+    assert (host.fake / "backend_ids").read_text().split() == ["old1", "old2"]
