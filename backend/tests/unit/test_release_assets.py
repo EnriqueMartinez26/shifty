@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 from pathlib import Path
@@ -285,3 +286,43 @@ def test_validate_rejection_preserves_existing_store_and_state(
     } == before
     assert not (store / ".staging").exists()
     assert state.read_bytes() == b"immutable state"
+
+
+SOURCE_SHA = "a" * 40
+IMAGE_ID = "sha256:" + "b" * 64
+OCI_REF = "ghcr.io/example/frontend@sha256:" + "c" * 64
+
+
+def test_release_id_binds_source_image_and_oci_reference(tmp_path: Path) -> None:
+    results = [
+        _helper(tmp_path, "release-id", source, image, ref)
+        for source, image, ref in [
+            (SOURCE_SHA, IMAGE_ID, OCI_REF),
+            ("d" * 40, IMAGE_ID, OCI_REF),
+            (SOURCE_SHA, "sha256:" + "d" * 64, OCI_REF),
+            (SOURCE_SHA, IMAGE_ID, OCI_REF[:-64] + "d" * 64),
+        ]
+    ]
+    assert all(result.returncode == 0 for result in results)
+    assert len({result.stdout for result in results}) == 4
+    expected = hashlib.sha256(
+        f"{SOURCE_SHA}\n{IMAGE_ID}\n{OCI_REF}\n".encode()
+    ).hexdigest()
+    assert results[0].stdout == f"build-{expected}\n"
+
+
+@pytest.mark.parametrize(
+    "source,image,ref",
+    [
+        ("short", IMAGE_ID, OCI_REF),
+        (SOURCE_SHA, "sha256:bad", OCI_REF),
+        (SOURCE_SHA, IMAGE_ID, "ghcr.io/example/frontend:latest"),
+        (SOURCE_SHA, IMAGE_ID, "namespace/frontend@sha256:" + "c" * 64),
+    ],
+)
+def test_release_id_rejects_unverifiable_identity(
+    tmp_path: Path, source: str, image: str, ref: str
+) -> None:
+    result = _helper(tmp_path, "release-id", source, image, ref)
+    assert result.returncode == 1
+    assert result.stdout == ""
