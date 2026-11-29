@@ -373,6 +373,21 @@ If the pull fails (GHCR down, token expired), the rollback continues with the lo
 
 nginx is recreated only by `scripts/deploy.sh edge`, when its image id, Nginx config, retention mode, or effective asset-store bind source changes. A conf change needs a recreate, not just a reload: the conf is a single-file bind mount, and when `git pull` replaces the file the container keeps seeing the old inode. Recreating the edge drops every connection for a moment; do it outside peak hours. With nothing changed it only runs `nginx -t && nginx -s reload`. Before recreating, it validates the new config with `docker compose run --rm --no-deps -T nginx nginx -t`: an ephemeral container with the same image and mounts, while the current edge keeps serving. If that fails, the run aborts without recreating or reloading and without recording the new hash, so the current edge stays up and the next `edge` run tries again.
 
+For a full source SHA, `edge` resolves the saved immutable release before any pull.
+It uses the matching `current-release` marker, or the sole valid local release record
+when a failed first deploy has not published `current` yet. If multiple attempts exist,
+pass the original `DEPLOY_RELEASE_DESCRIPTOR` to select its saved record; missing,
+invalid, mismatched or ambiguous identity aborts without a mutable-tag fallback.
+A pre-retention host with a matching `current`, no release record and no frontend
+identity marker may instead capture the running Nginx RepoDigest, but only when both
+the desired and running edge are verified legacy. The digest must resolve to the
+running image ID; a missing or republished digest stops recovery. No application
+bootstrap or release record is created by this compatibility path.
+The release overlay is selected for this invocation, including an official legacy Nginx
+digest. Edge recovery updates only the edge mode/config markers, not application
+success markers, saved release records or `.env`. Then retry the application deploy
+with its original descriptor; do not create `current` manually.
+
 ### Supported edge states and recovery
 
 The script accepts only two complete, positively verified states: **retention active** (Compose declares the read-only asset bind and mode label, Nginx declares the direct asset route, and the running edge matches that pair and its effective `ASSET_STORE_PATH`) or **legacy recovery** (both files omit the retention pair and `edge` has applied that configuration). A partial pair, failed inspection, or mismatch between desired files, the asset-store path used by scripts, and the running edge is **inconsistent**: deploy and rollback stop without changing application services or success markers. Do not treat a missing mount alone as proof of legacy mode.

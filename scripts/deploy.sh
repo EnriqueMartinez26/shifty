@@ -1644,12 +1644,74 @@ cmd_deploy() {
   return 2
 }
 
+# Resolve the existing release contract before Compose can pull a mutable alias.
+# Edge recovery never publishes application success markers or rewrites records.
+resolver_release_borde() {
+  [[ "$APP_VERSION" =~ ^[0-9a-f]{40}$ ]] || return 0
+  local actual id archivo candidato="" total=0 descriptor_tuple="" compose overlay
+  actual="$(head -n 1 "$estado_dir/current" 2>/dev/null || true)"
+  id="$(head -n 1 "$estado_dir/current-release" 2>/dev/null || true)"
+  [ -z "$actual" ] || [ "$actual" = "$APP_VERSION" ] ||
+    die "edge: APP_VERSION no coincide con .deploy/current"
+  [ -z "$id" ] || [ "$actual" = "$APP_VERSION" ] ||
+    die "edge: current-release sin un current correspondiente"
+  if [ -n "${DEPLOY_RELEASE_DESCRIPTOR:-}" ]; then
+    leer_release "$DEPLOY_RELEASE_DESCRIPTOR" 0 || die "edge: $RELEASE_ERROR"
+    [ "$RELEASE_SOURCE_SHA" = "$APP_VERSION" ] || die "edge: source_sha del descriptor no coincide con APP_VERSION"
+    [ -z "$id" ] || [ "$id" = "$release_tag" ] || die "edge: descriptor y current-release no corresponden"
+    id="$release_tag"
+    descriptor_tuple="$release_backend_digest|$release_frontend_digest|$NGINX_IMAGE_REF"
+  fi
+  if [ -z "$id" ]; then
+    for archivo in "$release_dir/sha-$APP_VERSION-"*.env "$release_dir/bootstrap-$APP_VERSION-"*.env; do
+      [ -e "$archivo" ] || [ -L "$archivo" ] || continue
+      candidato="${archivo##*/}"
+      leer_release_guardado "${candidato%.env}" || die "edge: $RELEASE_ERROR"
+      [ "$RELEASE_SOURCE_SHA" = "$APP_VERSION" ] || die "edge: registro y APP_VERSION no corresponden"
+      id="$release_tag"
+      total=$((total + 1))
+    done
+    if [ "$total" = 0 ] && [ "$actual" = "$APP_VERSION" ] &&
+      [ ! -e "$estado_dir/frontend-current" ] && [ ! -L "$estado_dir/frontend-current" ]; then
+      # A pre-retention host has no release record. Capture only the running
+      # edge's verified RepoDigest, never bootstrap application success state.
+      modo_borde_config || die "edge: $EDGE_MODE_ERROR"
+      modo_borde_runtime || die "edge: $EDGE_MODE_ERROR"
+      [ "$EDGE_DESIRED_MODE" = legacy-v1 ] && [ "$EDGE_RUNTIME_MODE" = legacy-v1 ] ||
+        die "edge: solo un borde legacy verificado admite captura sin registro"
+      capturar_identidad_servicio nginx "$APP_VERSION" || die "edge: $BOOTSTRAP_ERROR"
+      export NGINX_IMAGE_REF="$BOOTSTRAP_NGINX_REF"
+    else
+      [ "$total" = 1 ] || die "edge: se requiere un registro unico por digest para $APP_VERSION; use DEPLOY_RELEASE_DESCRIPTOR para seleccionar el intento guardado; no se usara el tag SHA mutable"
+    fi
+  fi
+  if [ -n "$id" ]; then
+    leer_release_guardado "$id" || die "edge: $RELEASE_ERROR"
+    [ "$RELEASE_SOURCE_SHA" = "$APP_VERSION" ] || die "edge: registro y APP_VERSION no corresponden"
+    if [ -n "$descriptor_tuple" ]; then
+      [ "$descriptor_tuple" = "$release_backend_digest|$release_frontend_digest|$NGINX_IMAGE_REF" ] ||
+        die "edge: descriptor y registro guardado contienen identidades distintas"
+    fi
+  fi
+  # The release overlay also preserves exact pins when the legacy Compose pair
+  # has a fixed official Nginx image instead of interpolating NGINX_IMAGE_REF.
+  compose="$(compose_file_efectivo)" || die "edge: no pude leer COMPOSE_FILE"
+  [ -n "$compose" ] || compose="docker-compose.yml:$DEPLOY_PROD_COMPOSE"
+  overlay="${DEPLOY_RELEASE_COMPOSE:-docker-compose.release.yml}"
+  case ":$compose:" in
+    *":$overlay:"*) ;;
+    *) compose="$compose:$overlay" ;;
+  esac
+  export COMPOSE_FILE="$compose"
+}
+
 # El borde: se recarga en cada deploy; se RECREA solo si cambio su imagen o
 # la config que monta. Recrearlo corta todo el trafico un instante.
 cmd_edge() {
   tomar_lock
   usar_version_en_curso
   [ -n "${APP_VERSION:-}" ] || die "edge: no hay version en curso (.deploy/current); hacer un deploy primero"
+  resolver_release_borde
   local servicio="$DEPLOY_EDGE_SERVICE" imagen deseada corriendo id huella anterior
   local modo_deseado modo_runtime modo_aplicado recrea=0
   modo_borde_config || die "edge: $EDGE_MODE_ERROR; restaurar una pareja completa de Compose y Nginx"
@@ -1665,8 +1727,11 @@ cmd_edge() {
         die "edge: $EDGE_MODE_ERROR; no se cambiará el borde hasta que current y previous tengan manifests verificados"
     fi
   fi
-  docker compose pull "$servicio" || die "edge: pull de $servicio fallo"
   imagen="$(compose_service_image "$servicio")" || die "edge: no pude resolver la imagen efectiva del servicio $servicio"
+  if [[ "$APP_VERSION" =~ ^[0-9a-f]{40}$ ]] && [ "$imagen" != "$NGINX_IMAGE_REF" ]; then
+    die "edge: Compose no conserva la imagen Nginx verificada por digest; no se recreara el borde"
+  fi
+  docker compose pull "$servicio" || die "edge: pull de $servicio fallo"
   deseada="$(docker image inspect -f '{{.Id}}' "$imagen")" || die "edge: falta la imagen $imagen"
   id="$(docker compose ps -q "$servicio" | head -n 1)"
   corriendo=""

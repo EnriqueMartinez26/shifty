@@ -1100,6 +1100,8 @@ def test_deploy_edge_sin_cambios_solo_recarga(host: Host) -> None:
     assert not _hay(llamadas, r"--force-recreate")
     assert _hay(llamadas, r"compose exec -T nginx nginx -t")
     assert _hay(llamadas, r"compose exec -T nginx nginx -s reload")
+    assert "docker image inspect -f {{.Id}} nginx:1.30.7-alpine" in llamadas
+    assert not (host.repo / ".deploy" / "releases").exists()
 
 
 def _importar_release_assets(
@@ -1789,6 +1791,17 @@ def test_bootstrap_con_nginx_oficial_legacy_persiste_su_digest_real(host: Host) 
     assert f"NGINX_IMAGE_REF={old_nginx_ref}\n" in (host.repo / ".env").read_text(
         encoding="utf-8"
     )
+
+    edge_start = len(host.llamadas())
+    edge = host.correr("deploy.sh", "edge", **_BASE_DEPLOY)
+    assert edge.returncode == 0, edge.stderr
+    assert (
+        f"docker image inspect -f {{{{.Id}}}} {old_nginx_ref}"
+        in host.llamadas()[edge_start:]
+    )
+    assert (host.fake / "compose_nginx_refs").read_text().splitlines()[
+        -1
+    ] == old_nginx_ref
 
 
 def test_mismo_sha_con_assets_distintos_falla_sin_sobrescribir_ni_migrar(
@@ -2959,3 +2972,192 @@ def test_primer_deploy_fallido_no_convierte_el_digest_en_previous(host: Host) ->
     assert (state / "current").read_text(encoding="utf-8").strip() == source_v2
     assert not (state / "previous").exists()
     assert not (state / "previous-release").exists()
+
+
+@pytest.fixture
+def failed_first_release(host: Host) -> tuple[Host, dict[str, str], Path]:
+    _preparar_borde(host)
+    descriptor = _release_descriptor(host, SHA)
+    _activar_retencion_borde(host)
+    state = host.repo / ".deploy"
+    for marker in (
+        "current",
+        "previous",
+        "current-release",
+        "previous-release",
+        "frontend-current",
+        "frontend-previous",
+        "edge-conf.sha256",
+        "edge-mode",
+    ):
+        (state / marker).unlink(missing_ok=True)
+    for service in ("backend_ids", "frontend_ids"):
+        (host.fake / service).unlink(missing_ok=True)
+    (host.fake / "edge_mode").write_text("retention-v1\n", encoding="utf-8")
+    prepare = host.correr("release-assets.sh", "prepare", host.env["ASSET_STORE_PATH"])
+    assert prepare.returncode == 0, prepare.stderr
+    failed = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION=SHA,
+        **descriptor,
+        DEPLOY_SKIP_QUALITY_CHECK="1",
+        FAKE_NGINX_EXIT="1",
+        **_BASE_DEPLOY,
+    )
+    assert failed.returncode != 0
+    assert not (state / "current").exists()
+    assert "NGINX_IMAGE_REF=" not in (host.repo / ".env").read_text()
+    records = list((state / "releases").glob("*.env"))
+    assert len(records) == 1
+    return host, descriptor, records[0]
+
+
+@pytest.mark.parametrize("selection", ["saved", "descriptor", "current-marker"])
+def test_edge_recovery_uses_saved_digest_before_current(
+    failed_first_release: tuple[Host, dict[str, str], Path],
+    selection: str,
+) -> None:
+    host, descriptor, record = failed_first_release
+    state = host.repo / ".deploy"
+    if selection == "current-marker":
+        (state / "current").write_text(SHA + "\n", encoding="utf-8")
+        (state / "current-release").write_text(record.stem + "\n", encoding="utf-8")
+    before = {p.name: p.read_bytes() for p in state.iterdir() if p.is_file()}
+    env_before = (host.repo / ".env").read_bytes()
+    record_before = record.read_bytes()
+    start = len(host.llamadas())
+    mutable = f"ghcr.io/enriquemartinez26/shifty-nginx:{SHA}"
+    expected = "ghcr.io/enriquemartinez26/shifty-nginx@sha256:" + "3" * 64
+    extra = descriptor if selection == "descriptor" else {}
+    if selection == "descriptor":
+        other = record.with_name(record.name.replace("987654", "987655"))
+        other.write_text(
+            record.read_text().replace("987654", "987655"), encoding="utf-8"
+        )
+    result = host.correr(
+        "deploy.sh",
+        "edge",
+        APP_VERSION=SHA,
+        FAKE_NGINX_IMAGE=mutable,
+        **extra,
+        **_BASE_DEPLOY,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = host.llamadas()[start:]
+    assert f"docker image inspect -f {{{{.Id}}}} {expected}" in calls
+    assert not any(mutable in call for call in calls)
+    assert _hay(calls, r"--force-recreate")
+    assert (host.fake / "compose_nginx_refs").read_text().splitlines()[-1] == expected
+    assert record.read_bytes() == record_before
+    assert (host.repo / ".env").read_bytes() == env_before
+    for name, content in before.items():
+        assert (state / name).read_bytes() == content
+    if selection != "current-marker":
+        assert not (state / "current").exists()
+        assert not (state / "current-release").exists()
+    assert (state / "edge-mode").read_text().strip() == "retention-v1"
+
+
+@pytest.mark.parametrize(
+    "problem", ["ambiguous", "invalid", "mismatch", "missing", "descriptor-mismatch"]
+)
+def test_edge_recovery_rejects_unverifiable_saved_identity(
+    failed_first_release: tuple[Host, dict[str, str], Path],
+    problem: str,
+) -> None:
+    host, descriptor, record = failed_first_release
+    state = host.repo / ".deploy"
+    extra = {}
+    if problem == "descriptor-mismatch":
+        path = Path(descriptor["DEPLOY_RELEASE_DESCRIPTOR"])
+        path.write_text(path.read_text().replace("3" * 64, "4" * 64), encoding="utf-8")
+        extra = descriptor
+    elif problem == "ambiguous":
+        other = record.with_name(record.name.replace("987654", "987655"))
+        other.write_text(
+            record.read_text().replace("987654", "987655"), encoding="utf-8"
+        )
+    elif problem == "invalid":
+        record.write_text(
+            record.read_text() + "nginx_digest=invalid\n", encoding="utf-8"
+        )
+    elif problem == "mismatch":
+        (state / "current").write_text(SHA + "\n", encoding="utf-8")
+        (state / "current-release").write_text(
+            f"sha-{'b' * 40}-987654-1\n",
+            encoding="utf-8",
+        )
+    else:
+        record.unlink()
+    before = {p.name: p.read_bytes() for p in state.iterdir() if p.is_file()}
+    env_before = (host.repo / ".env").read_bytes()
+    start = len(host.llamadas())
+    result = host.correr("deploy.sh", "edge", APP_VERSION=SHA, **extra, **_BASE_DEPLOY)
+    assert result.returncode != 0, result.stderr
+    assert "edge:" in result.stderr
+    assert not _hay(host.llamadas()[start:], r"compose (pull|run|up|exec)")
+    assert (host.repo / ".env").read_bytes() == env_before
+    assert {p.name: p.read_bytes() for p in state.iterdir() if p.is_file()} == before
+
+
+@pytest.mark.parametrize("has_digest", [True, False])
+def test_edge_legacy_full_sha_captures_only_running_nginx_identity(
+    host: Host,
+    has_digest: bool,
+) -> None:
+    _preparar_borde(host)
+    state = host.repo / ".deploy"
+    (state / "current").write_text(SHA + "\n", encoding="utf-8")
+    expected = "nginx@sha256:" + "8" * 64
+    host.env.update(
+        FAKE_RUNNING_NGINX_CONFIG_IMAGE="nginx:1.30.7-alpine",
+        FAKE_RUNNING_NGINX_IMAGE_ID="sha256:" + "e" * 64,
+        FAKE_NGINX_REPO_DIGESTS=expected if has_digest else "",
+    )
+    before = {p.name: p.read_bytes() for p in state.iterdir() if p.is_file()}
+    env_before = (host.repo / ".env").read_bytes()
+    result = host.correr("deploy.sh", "edge", **_BASE_DEPLOY)
+    if has_digest:
+        assert result.returncode == 0, result.stderr
+        assert f"docker image inspect -f {{{{.Id}}}} {expected}" in host.llamadas()
+        assert (host.fake / "compose_nginx_refs").read_text().splitlines()[
+            -1
+        ] == expected
+    else:
+        assert result.returncode != 0
+        assert not _hay(host.llamadas(), r"compose (pull|run|up|exec)")
+    assert (host.repo / ".env").read_bytes() == env_before
+    assert not (state / "releases").exists()
+    for name, content in before.items():
+        if name not in {"edge-conf.sha256", "edge-mode"}:
+            assert (state / name).read_bytes() == content
+    assert not (state / "current-release").exists()
+
+
+def test_edge_recovery_checks_effective_digest_before_pull(
+    failed_first_release: tuple[Host, dict[str, str], Path],
+) -> None:
+    host, _, record = failed_first_release
+    docker = host.raiz / "bin" / "docker"
+    docker.write_text(
+        docker.read_text().replace(
+            "${NGINX_IMAGE_REF:-", "${IGNORED_NGINX_IMAGE_REF:-"
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+    start = len(host.llamadas())
+    before = record.read_bytes()
+    result = host.correr(
+        "deploy.sh",
+        "edge",
+        APP_VERSION=SHA,
+        FAKE_NGINX_IMAGE=f"ghcr.io/enriquemartinez26/shifty-nginx:{SHA}",
+        **_BASE_DEPLOY,
+    )
+    assert result.returncode != 0
+    assert "Compose no conserva" in result.stderr
+    assert not _hay(host.llamadas()[start:], r"compose (pull|run|up|exec)")
+    assert record.read_bytes() == before
+    assert not (host.repo / ".deploy" / "current").exists()
