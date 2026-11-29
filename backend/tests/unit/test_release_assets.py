@@ -251,3 +251,37 @@ def test_validate_rejects_symlink_store_dot_suffix_before_mutating_target(
     assert "symlink" in result.stderr
     assert not list(target.iterdir())
     assert alias.is_symlink()
+
+
+@pytest.mark.parametrize("name", [".private.js", "bad name.js"])
+def test_validate_rejection_preserves_existing_store_and_state(
+    tmp_path: Path, name: str
+) -> None:
+    store = tmp_path / "store"
+    (store / "assets").mkdir(parents=True)
+    (store / ".manifests").mkdir()
+    (store / "assets" / "existing.js").write_bytes(b"immutable asset")
+    (store / ".manifests" / "release").write_bytes(b"immutable manifest")
+    state = tmp_path / "current"
+    state.write_bytes(b"immutable state")
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / name).write_bytes(b"invalid asset")
+    before = {
+        path.relative_to(store).as_posix(): path.read_bytes()
+        for path in store.rglob("*")
+        if path.is_file()
+    }
+
+    result = _helper(tmp_path, "validate", store.as_posix(), source.as_posix())
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == f"release-assets: ruta de asset invalida: {name}\n"
+    assert {
+        path.relative_to(store).as_posix(): path.read_bytes()
+        for path in store.rglob("*")
+        if path.is_file()
+    } == before
+    assert not (store / ".staging").exists()
+    assert state.read_bytes() == b"immutable state"
