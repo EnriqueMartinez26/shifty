@@ -165,3 +165,89 @@ def test_prepare_dot_suffix_and_store_trailing_slash_remain_supported(
     normalized = _helper(tmp_path, "store", store.as_posix() + "/")
     assert normalized.returncode == 0, normalized.stderr
     assert normalized.stdout.strip() == store.as_posix()
+
+
+@pytest.mark.parametrize("suffix", ["", "/", "/."])
+def test_validate_rejects_symlink_source_before_creating_store(
+    tmp_path: Path, suffix: str
+) -> None:
+    source = tmp_path / "real-assets"
+    source.mkdir()
+    (source / "app.js").write_text("console.log('safe');\n", encoding="utf-8")
+    alias = tmp_path / "assets-alias"
+    try:
+        alias.symlink_to(source, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Native directory symlink creation failed: {exc}")
+    store = tmp_path / "host-assets"
+
+    result = _helper(tmp_path, "validate", store.as_posix(), alias.as_posix() + suffix)
+
+    assert result.returncode == 1
+    assert "directorio de assets invalido" in result.stderr
+    assert not store.exists()
+    assert not (store / "assets").exists()
+    assert not (store / ".manifests").exists()
+    assert not (store / ".staging").exists()
+    assert (source / "app.js").read_text(encoding="utf-8") == "console.log('safe');\n"
+
+
+def test_validate_rejects_invalid_assets_without_creating_store(tmp_path: Path) -> None:
+    store = tmp_path / "host-assets"
+    source = tmp_path / "assets"
+    source.mkdir()
+    (source / ".private.js").write_text("private\n", encoding="utf-8")
+
+    result = _helper(tmp_path, "validate", store.as_posix(), source.as_posix())
+
+    assert result.returncode == 1
+    assert "ruta de asset invalida" in result.stderr
+    assert not store.exists()
+
+
+def test_validate_accepts_valid_assets_with_trailing_slash_and_keeps_store_immutable(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "host-assets"
+    store.mkdir()
+    (store / "assets").mkdir()
+    (store / ".manifests").mkdir()
+    asset = store / "assets" / "existing.js"
+    manifest = store / ".manifests" / "release.manifest"
+    asset.write_bytes(b"immutable asset")
+    manifest.write_bytes(b"immutable manifest")
+    source = tmp_path / "source-assets"
+    source.mkdir()
+    (source / "app.js").write_text("console.log('ok');\n", encoding="utf-8")
+    before_asset = asset.read_bytes()
+    before_manifest = manifest.read_bytes()
+
+    result = _helper(tmp_path, "validate", store.as_posix(), source.as_posix() + "/")
+
+    assert result.returncode == 0, result.stderr
+    assert "count=1" in result.stderr
+    assert not list((store / ".staging").iterdir())
+    assert asset.read_bytes() == before_asset
+    assert manifest.read_bytes() == before_manifest
+
+
+def test_validate_rejects_symlink_store_dot_suffix_before_mutating_target(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "real-store"
+    target.mkdir()
+    alias = tmp_path / "store-alias"
+    try:
+        alias.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Native directory symlink creation failed: {exc}")
+    source = tmp_path / "assets"
+    source.mkdir()
+    (source / "app.js").write_text("console.log('safe');\n", encoding="utf-8")
+
+    result = _helper(tmp_path, "validate", alias.as_posix() + "/.", source.as_posix())
+
+    assert result.returncode == 1
+    assert "symlink" in result.stderr
+    assert not list(target.iterdir())
+    assert alias.is_symlink()
