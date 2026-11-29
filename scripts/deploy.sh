@@ -527,18 +527,20 @@ imagenes_locales() {
 # que no sea la de "sin alarmas" de 3.13.7 cuenta como alarma y la compuerta
 # falla cerrada.
 compuerta() {
-  local fallos=0 i url
+  local fallos=0 i url primera_url_fallida=""
   for ((i = 1; i <= DEPLOY_GATE_CHECKS; i++)); do
     for url in $DEPLOY_HEALTH_URL $DEPLOY_SMOKE_URLS; do
       if ! curl -fsS -o /dev/null -m 5 "$url"; then
         fallos=$((fallos + 1))
+        [ -n "$primera_url_fallida" ] || primera_url_fallida="$url"
         log "compuerta: $url no respondio bien ($i/$DEPLOY_GATE_CHECKS)"
       fi
     done
     sleep "$DEPLOY_GATE_INTERVAL"
   done
   if [ "$fallos" -gt "$DEPLOY_GATE_MAX_FAILURES" ]; then
-    log "compuerta: $fallos chequeos fallidos (maximo $DEPLOY_GATE_MAX_FAILURES)"
+    DEPLOY_FAILURE_CAUSE="compuerta: $fallos chequeos fallidos (maximo $DEPLOY_GATE_MAX_FAILURES); primera URL fallida: $primera_url_fallida"
+    log "$DEPLOY_FAILURE_CAUSE"
     return 1
   fi
 
@@ -666,6 +668,9 @@ cmd_deploy() {
     2) causa="el borde no recargo despues de renovar el frontend" ;;
     *) causa="el frontend nuevo no quedo sano" ;;
   esac
+  if [ -n "$DEPLOY_FAILURE_CAUSE" ]; then
+    causa="$DEPLOY_FAILURE_CAUSE"
+  fi
 
   # En un redeploy, antes ya corria esta misma version: no hay estado al que
   # volver. Ir a previous seria cambiar de version sin que nadie lo pidiera, y

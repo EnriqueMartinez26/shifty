@@ -379,7 +379,12 @@ def test_compuerta_fallida_en_un_redeploy_no_hace_rollback_y_conserva_previous(
     )
 
     assert resultado.returncode == 1
-    assert "ALERTA: deploy v2: fallo la compuerta en un redeploy" in resultado.stderr
+    alertas = [line for line in resultado.stderr.splitlines() if "ALERTA:" in line]
+    assert len(alertas) == 1, alertas
+    assert "deploy v2:" in alertas[0]
+    assert "chequeos fallidos" in alertas[0]
+    assert "/api/ops/health/ready" in alertas[0]
+    assert "en un redeploy" in alertas[0]
     assert "make rollback" in resultado.stderr
     llamadas = host.llamadas()
     # Una sola ronda de backend: ni rollback a v2 ni a v1.
@@ -758,10 +763,9 @@ def test_un_borde_que_no_recarga_tras_el_frontend_lo_dice_en_la_alerta(
     )
 
     assert resultado.returncode != 0
-    assert (
-        "ALERTA: deploy v2: el borde no recargo despues de renovar el frontend, "
-        "rollback a v1" in resultado.stderr
-    )
+    alertas = [line for line in resultado.stderr.splitlines() if "ALERTA:" in line]
+    assert alertas
+    assert "nginx -t o reload fallo" in alertas[0].lower(), alertas
     assert "nginx -t o reload fallo despues de bajar la replica vieja" in (
         resultado.stderr
     )
@@ -1724,4 +1728,49 @@ def test_rollback_nginx_reload_failure_alert_names_the_actionable_cause(
     assert "nginx -t o reload fallo" in alertas[0].lower(), alertas
     assert "docker compose ps" in resultado.stderr
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v2"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+
+
+def test_rollback_http_health_failure_alert_preserves_cause(host: Host) -> None:
+    _preparar_deploy(host, actual="v2")
+    previous = host.repo / ".deploy" / "previous"
+    previous.write_text("v1\n", encoding="utf-8", newline="\n")
+    before = previous.read_bytes()
+
+    resultado = host.correr("deploy.sh", "rollback", FAKE_CURL_EXIT="1", **_BASE_DEPLOY)
+    alertas = [line for line in resultado.stderr.splitlines() if "ALERTA:" in line]
+
+    assert resultado.returncode == 2
+    assert len(alertas) == 1
+    assert "chequeos fallidos" in alertas[0], alertas
+    assert "/api/ops/health/ready" in alertas[0], alertas
+    assert previous.read_bytes() == before
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+
+
+def test_automatic_rollback_health_failure_emits_two_actionable_alerts(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        DEPLOY_AUTO_ROLLBACK="1",
+        FAKE_CURL_EXIT="22",
+        **_BASE_DEPLOY,
+    )
+    alertas = [line for line in resultado.stderr.splitlines() if "ALERTA:" in line]
+
+    assert resultado.returncode == 2
+    assert len(alertas) == 2, alertas
+    assert "deploy v2:" in alertas[0].lower()
+    assert "chequeos fallidos" in alertas[0]
+    assert "/api/ops/health/ready" in alertas[0]
+    assert "rollback a v1" in alertas[0].lower()
+    assert "rollback a v1" in alertas[1].lower()
+    assert "chequeos fallidos" in alertas[1]
+    assert "/api/ops/health/ready" in alertas[1]
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
