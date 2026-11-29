@@ -291,7 +291,8 @@ acquire_store_lock() {
   [[ ! -L "$STORE/.lock" && ( ! -e "$STORE/.lock" || -f "$STORE/.lock" ) ]] ||
     die "lock del asset store invalido: $STORE/.lock"
   exec 9>>"$STORE/.lock"
-  chmod 0600 -- "$STORE/.lock"
+  [[ "$(stat -Lc '%h' -- /proc/self/fd/9)" = 1 ]] || die "lock del asset store tiene aliases: $STORE/.lock"
+  chmod 0600 -- /proc/self/fd/9
   flock -w 60 9 || die "no pude adquirir lock del asset store: $STORE"
 }
 
@@ -416,7 +417,9 @@ cmd_import() {
       temp="$(mktemp "$STORE/.staging/file.XXXXXX")"
       IMPORT_TEMP="$temp"
       printf '%s\t%s\n' "$temp" "$relative" >>"$IMPORT_PUBLISHED"
-      cp -P -- "$source/$relative" "$temp"
+      [[ -f "$source/$relative" && ! -L "$source/$relative" ]] || die "asset no regular rechazado: $relative"
+      dd if="$source/$relative" of="$temp" iflag=nonblock,nofollow count="$((size + 1))B" status=none
+      [[ -f "$source/$relative" && ! -L "$source/$relative" ]] || die "asset no regular rechazado: $relative"
       [[ -f "$temp" && ! -L "$temp" ]] || die "asset no regular rechazado: $relative"
       chmod 0444 -- "$temp"
       check_existing_asset "$temp" "$hash" "$size" || die "asset cambio durante importacion: $relative"

@@ -547,7 +547,9 @@ def test_import_coexists_is_idempotent_and_preserves_readers(tmp_path: Path) -> 
     assert not list((store / ".staging").iterdir())
 
 
-@pytest.mark.parametrize("collision", ["asset", "manifest"])
+@pytest.mark.parametrize(
+    "collision", ["asset", "manifest", "lock-asset", "lock-manifest"]
+)
 @pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
 def test_import_collision_preserves_every_published_byte(
     tmp_path: Path, collision: str
@@ -556,23 +558,35 @@ def test_import_collision_preserves_every_published_byte(
     first = _import_tree(tmp_path, "A")
     assert _import_assets(tmp_path, store, first).returncode == 0
     second = _import_tree(tmp_path, "B")
+    if collision.startswith("lock-"):
+        target = store / (
+            "assets/shared.js" if collision == "lock-asset" else ".manifests/A.manifest"
+        )
+        (store / ".lock").unlink()
+        os.link(target, store / ".lock")
+        before_mode = target.stat().st_mode
+        assert _helper(tmp_path, "verify", store.as_posix(), "A").returncode == 0
     if collision == "asset":
         (second / "shared.js").write_bytes(b"different bytes")
     before = _stored_bytes(store)
     result = _import_assets(
-        tmp_path, store, second, "B" if collision == "asset" else "A"
+        tmp_path, store, second, "A" if collision == "manifest" else "B"
     )
     assert result.returncode == 1
-    assert (
-        "colision" in result.stderr
-        if collision == "asset"
-        else "different assets" in result.stderr
-    )
+    if collision.startswith("lock-"):
+        assert target.stat().st_mode == before_mode
+        assert _helper(tmp_path, "verify", store.as_posix(), "A").returncode == 0
+    else:
+        assert (
+            "colision" in result.stderr
+            if collision == "asset"
+            else "different assets" in result.stderr
+        )
     assert _stored_bytes(store) == before
     assert not list((store / ".staging").iterdir())
 
 
-@pytest.mark.parametrize("failure", ["asset", "manifest", "copy", "tamper"])
+@pytest.mark.parametrize("failure", ["asset", "manifest", "copy", "tamper", "fifo"])
 @pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
 def test_import_failure_recovers_without_deleting_existing_records(
     tmp_path: Path, failure: str
@@ -590,10 +604,15 @@ def test_import_failure_recovers_without_deleting_existing_records(
         )
         + (' [ "$calls" -ne 2 ] || return 73\n' if failure == "asset" else "")
         + ' command ln "$@"\n}\n'
-        + ("cp() { return 74; }\n" if failure == "copy" else "")
+        + ("dd() { return 74; }\n" if failure == "copy" else "")
         + (
-            'cp() { command cp "$@"; printf changed >>"${!#}"; }\n'
+            'dd() { command dd "$@"; printf changed >>"${2#of=}"; }\n'
             if failure == "tamper"
+            else ""
+        )
+        + (
+            'dd() { file="${1#if=}"; rm -- "$file"; mkfifo -- "$file"; command timeout 2 dd "$@"; }\n'
+            if failure == "fifo"
             else ""
         ),
         encoding="utf-8",
@@ -606,9 +625,15 @@ def test_import_failure_recovers_without_deleting_existing_records(
         "B",
         env={"BASH_ENV": hook.as_posix()},
     )
-    assert result.returncode != 0
+    assert result.returncode not in (0, 124)
     assert _stored_bytes(store) == before
     assert not list((store / ".staging").iterdir())
+    assert _helper(tmp_path, "verify", store.as_posix(), "A").returncode == 0
+    if failure == "fifo":
+        changed = tmp_path / "B" / "chunk-B.js"
+        assert changed.is_fifo()
+        changed.unlink()
+        changed.write_bytes(b"B")
     recovered = _import_assets(tmp_path, store, tmp_path / "B", "B")
     assert recovered.returncode == 0, recovered.stderr
 
