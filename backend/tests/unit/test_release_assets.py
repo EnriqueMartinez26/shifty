@@ -514,7 +514,7 @@ def _stored_bytes(store: Path) -> dict[str, bytes]:
     }
 
 
-def _import_assets(
+def _import_assets(  # type: ignore[no-untyped-def]
     tmp_path: Path, store: Path, source: Path, release: str = "A", **kwargs
 ):
     return _helper(
