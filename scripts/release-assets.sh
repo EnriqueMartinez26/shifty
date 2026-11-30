@@ -14,6 +14,7 @@ Usage: $0 <command> <args>
   store STORE
   prepare STORE
   validate STORE ASSET_DIR
+  import STORE RELEASE IMAGE_ID ASSET_DIR
   release-id SOURCE_SHA IMAGE_ID OCI_REF
   identity STORE RELEASE_ID
   verify STORE RELEASE_ID [IMAGE_ID [OCI_REF]]
@@ -22,6 +23,8 @@ SOURCE_SHA is a full Git SHA; IMAGE_ID is the Docker config ID.
 OCI_REF must be an explicit registry/repository@sha256:digest, never a tag.
 For v2, verify requires both IMAGE_ID and OCI_REF, or neither for integrity only.
 identity prints verified manifest fields. Neither command publishes assets.
+import publishes a legacy release atomically and requires flock; build IDs are reserved.
+Matching immutable files are shared. Any content or identity conflict is rejected.
 EOF
   exit 1
 }
@@ -121,7 +124,7 @@ prepare_store() {
 }
 
 validate_source() {
-  local requested="$1" source file relative invalid hash count=0 total=0 size
+  local requested="$1" entries="${2:-/dev/null}" source file relative invalid hash count=0 total=0 size
   # -s keeps symlink components visible after lexical normalization, including /./ aliases.
   source="$(realpath -m -s -- "$requested")" || die "no pude normalizar directorio de assets: $requested"
   [[ -d "$source" && ! -L "$source" ]] || die "directorio de assets invalido: $requested"
@@ -135,6 +138,7 @@ validate_source() {
     size="$(wc -c <"$file" | tr -d '[:space:]')"
     [[ "$hash" =~ ^[a-fA-F0-9]{64}$ && "$size" =~ ^[0-9]+$ ]] ||
       die "no pude calcular hash/tamano de $relative"
+    printf '%s\t%s\t%s\n' "$hash" "$size" "$relative" >>"$entries"
     total=$((total + size))
     count=$((count + 1))
   done < <(find -P "$source" -type f -print0 | LC_ALL=C sort -z)
@@ -250,6 +254,7 @@ verify_manifest() {
   } <"$manifest"
   [[ "$seen" = "$count" && "$bytes" = "$total" ]] ||
     die "conteo/tamano no coincide en $manifest"
+  MANIFEST_TIMESTAMP="$imported"
   MANIFEST_IMAGE_ID="$image"
   MANIFEST_SOURCE_SHA="$source_sha"
   MANIFEST_OCI_REF="$oci_ref"
@@ -281,6 +286,164 @@ cmd_identity() {
     "$release" "$MANIFEST_SOURCE_SHA" "$MANIFEST_IMAGE_ID" "$MANIFEST_OCI_REF"
 }
 
+acquire_store_lock() {
+  command -v flock >/dev/null 2>&1 || die "flock es obligatorio para serializar operaciones en $STORE"
+  [[ ! -L "$STORE/.lock" && ( ! -e "$STORE/.lock" || -f "$STORE/.lock" ) ]] ||
+    die "lock del asset store invalido: $STORE/.lock"
+  exec 9>>"$STORE/.lock"
+  [[ "$(stat -Lc '%h' -- /proc/self/fd/9)" = 1 ]] || die "lock del asset store tiene aliases: $STORE/.lock"
+  chmod 0600 -- /proc/self/fd/9
+  flock -w 60 9 || die "no pude adquirir lock del asset store: $STORE"
+}
+
+trap_cleanup_signals() {
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+
+clear_cleanup_signals() {
+  trap - EXIT INT TERM
+}
+
+write_manifest() {
+  local release="$1" image_id="$2" imported_at="$3" entries="$4" output="$5"
+  local count total
+  count="$(wc -l <"$entries" | tr -d '[:space:]')"
+  total="$(awk -F '\t' '{ total += $2 } END { printf "%.0f", total }' "$entries")"
+  {
+    printf 'shifty-assets-v1\nrelease=%s\nimage=%s\nimported_at=%s\n' \
+      "$release" "$image_id" "$imported_at"
+    printf 'file_count=%s\ntotal_bytes=%s\nfiles_begin\n' "$count" "$total"
+    cat -- "$entries"
+  } >"$output"
+}
+
+path_referenced() {
+  local target="$1" manifest
+  for manifest in "$STORE"/.manifests/*.manifest "$STORE"/.manifests/.*.manifest; do
+    [[ -f "$manifest" ]] || continue
+    awk -F '\t' -v target="$target" '$3 == target { found=1; exit } END { exit !found }' "$manifest" && return 0
+  done
+  return 1
+}
+
+cleanup_import() {
+  local temp_path relative dest
+  if [[ -f "$IMPORT_PUBLISHED" ]]; then
+    while IFS=$'\t' read -r temp_path relative; do
+      [[ -n "$temp_path" && -n "$relative" ]] || continue
+      if (( IMPORT_SUCCEEDED == 0 )); then
+        if valid_relative_path "$relative"; then
+          dest="$STORE/assets/$relative"
+          # The temp hard link proves this invocation created the destination.
+          # Leave it alone if another verified manifest now references it.
+          if [[ -f "$temp_path" && -f "$dest" && ! -L "$dest" && "$temp_path" -ef "$dest" ]] &&
+            ! path_referenced "$relative"; then
+            rm -f -- "$dest" || true
+          fi
+        fi
+      fi
+      rm -f -- "$temp_path" 2>/dev/null || true
+    done <"$IMPORT_PUBLISHED"
+  fi
+  [[ -z "$IMPORT_TEMP" ]] || rm -f -- "$IMPORT_TEMP" 2>/dev/null || true
+  [[ -z "$IMPORT_ENTRIES" ]] || rm -f -- "$IMPORT_ENTRIES" 2>/dev/null || true
+  [[ -z "$IMPORT_EXPECTED" ]] || rm -f -- "$IMPORT_EXPECTED" 2>/dev/null || true
+  [[ -z "$IMPORT_PUBLISHED" ]] || rm -f -- "$IMPORT_PUBLISHED" 2>/dev/null || true
+}
+
+cmd_import() {
+  local store="$1" release="$2" image_id="$3" source
+  local entries expected manifest relative hash size dest temp parent
+  source="$(realpath -m -s -- "$4")"
+  valid_release "$release" || die "release invalido: $release"
+  valid_image_id "$image_id" || die "image identity invalida: $image_id"
+  prepare_store "$store"
+  acquire_store_lock
+  manifest="$STORE/.manifests/$release.manifest"
+  [[ ! "$release" =~ ^build-[a-f0-9]{64}$ ]] || die "build release IDs are reserved; legacy import cannot register them"
+  IMPORT_ENTRIES=""
+  IMPORT_EXPECTED=""
+  IMPORT_PUBLISHED=""
+  IMPORT_TEMP=""
+  IMPORT_SUCCEEDED=0
+  trap cleanup_import EXIT
+  trap_cleanup_signals
+  entries="$(mktemp "$STORE/.staging/entries.XXXXXX")"
+  IMPORT_ENTRIES="$entries"
+  expected="$(mktemp "$STORE/.staging/manifest.XXXXXX")"
+  IMPORT_EXPECTED="$expected"
+  IMPORT_PUBLISHED="$(mktemp "$STORE/.staging/published.XXXXXX")"
+  validate_source "$source" "$entries"
+  if [[ -e "$manifest" || -L "$manifest" ]]; then
+    verify_manifest "$STORE" "$release" "$image_id" "$manifest" ""
+    write_manifest "$release" "$image_id" "$MANIFEST_TIMESTAMP" "$entries" "$expected"
+    cmp -s -- "$manifest" "$expected" ||
+      die "release $release already exists with different assets; the immutable manifest was not overwritten"
+    IMPORT_SUCCEEDED=1
+    cleanup_import
+    clear_cleanup_signals
+    printf 'release-assets: %s ya estaba importado y verificado\n' "$release" >&2
+    return 0
+  fi
+
+  # Validate every collision before publishing any new file. Existing assets
+  # are never overwritten: identical bytes are shared; different bytes fail.
+  while IFS=$'\t' read -r hash size relative; do
+    valid_relative_path "$relative" || die "ruta de asset invalida: $relative"
+    parent_is_safe "$STORE/assets" "$relative" || die "directorio de asset inseguro: $relative"
+    dest="$STORE/assets/$relative"
+    if [[ -e "$dest" || -L "$dest" ]]; then
+      check_existing_asset "$dest" "$hash" "$size" || die "colision de asset; no se sobreescribio: $relative"
+    fi
+  done <"$entries"
+
+  while IFS=$'\t' read -r hash size relative; do
+    dest="$STORE/assets/$relative"
+    parent="${relative%/*}"
+    if [[ "$parent" != "$relative" ]]; then
+      local current="$STORE/assets" component
+      local -a components=()
+      local IFS=/
+      read -r -a components <<<"$parent"
+      for component in "${components[@]}"; do
+        current="$current/$component"
+        [[ ! -L "$current" ]] || die "directorio de asset symlink rechazado: $current"
+        [[ -d "$current" ]] || mkdir -- "$current"
+        chmod 0755 -- "$current"
+      done
+    fi
+    if [[ ! -e "$dest" ]]; then
+      temp="$(mktemp "$STORE/.staging/file.XXXXXX")"
+      IMPORT_TEMP="$temp"
+      printf '%s\t%s\n' "$temp" "$relative" >>"$IMPORT_PUBLISHED"
+      [[ -f "$source/$relative" && ! -L "$source/$relative" ]] || die "asset no regular rechazado: $relative"
+      dd if="$source/$relative" of="$temp" iflag=nonblock,nofollow count="$((size + 1))B" status=none
+      [[ -f "$source/$relative" && ! -L "$source/$relative" ]] || die "asset no regular rechazado: $relative"
+      [[ -f "$temp" && ! -L "$temp" ]] || die "asset no regular rechazado: $relative"
+      chmod 0444 -- "$temp"
+      check_existing_asset "$temp" "$hash" "$size" || die "asset cambio durante importacion: $relative"
+      if ! ln -T -- "$temp" "$dest" 2>/dev/null; then
+        check_existing_asset "$dest" "$hash" "$size" || die "no pude publicar asset sin reemplazar: $relative"
+      fi
+      # Keep the hard link in staging until verification finishes so failure
+      # cleanup can identify exactly which destination this import created.
+    fi
+  done <"$entries"
+
+  write_manifest "$release" "$image_id" "$(date +%s)" "$entries" "$expected"
+  chmod 0444 -- "$expected"
+  # Readers need no lock: validate all assets before the immutable manifest is visible.
+  verify_manifest "$STORE" "$release" "$image_id" "$expected" ""
+  if ! ln -T -- "$expected" "$manifest" 2>/dev/null; then
+    cmp -s -- "$manifest" "$expected" || die "manifest concurrente o incompatible para $release"
+  fi
+  IMPORT_SUCCEEDED=1
+  cleanup_import
+  clear_cleanup_signals
+  printf 'release-assets: importado y verificado %s (%s)\n' "$release" "$image_id" >&2
+}
+
 cmd_validate() {
   [[ "$#" = 2 ]] || usage
   local store source
@@ -306,6 +469,10 @@ case "${1:-}" in
     ;;
   validate)
     cmd_validate "${@:2}"
+    ;;
+  import)
+    [[ "$#" = 5 ]] || usage
+    cmd_import "$2" "$3" "$4" "$5"
     ;;
   release-id)
     [[ "$#" = 4 ]] || usage
