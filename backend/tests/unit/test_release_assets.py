@@ -735,3 +735,200 @@ def test_import_serializes_writers_and_readers_see_only_verified_releases(
         assert second.result().returncode == 0
     assert _helper(tmp_path, "verify", store.as_posix(), "B").returncode == 0
     assert not list((store / ".staging").iterdir())
+
+
+def _import_build(
+    tmp_path: Path,
+    store: Path,
+    source: Path,
+    *,
+    source_sha: str = SOURCE_SHA,
+    image_id: str = IMAGE_ID,
+    oci_ref: str = OCI_REF,
+) -> subprocess.CompletedProcess[str]:
+    return _helper(
+        tmp_path,
+        "import-build",
+        store.as_posix(),
+        source_sha,
+        image_id,
+        oci_ref,
+        source.as_posix(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("identity", "error"),
+    [
+        ({"source_sha": "a" * 12}, "invalid source SHA"),
+        ({"image_id": "latest"}, "invalid Docker image ID"),
+        (
+            {"oci_ref": "ghcr.io/example/frontend:" + SOURCE_SHA},
+            "invalid OCI reference",
+        ),
+        ({"oci_ref": OCI_REF.partition("/")[2]}, "invalid OCI reference"),
+    ],
+)
+def test_import_build_rejects_invalid_identity_before_touching_store(
+    tmp_path: Path, identity: dict[str, str], error: str
+) -> None:
+    store = tmp_path / "store"
+    source = _import_tree(tmp_path, "A")
+
+    result = _import_build(tmp_path, store, source, **identity)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert error in result.stderr
+    assert not store.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+def test_import_build_publishes_verified_v2_and_preserves_legacy(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "store"
+    source = _import_tree(tmp_path, "A")
+    legacy = _import_assets(tmp_path, store, source)
+    assert legacy.returncode == 0, legacy.stderr
+    assert legacy.stdout == ""
+    before = _stored_bytes(store)
+    identity = f"{SOURCE_SHA}\n{IMAGE_ID}\n{OCI_REF}\n"
+    release = "build-" + hashlib.sha256(identity.encode()).hexdigest()
+
+    imported = _import_build(tmp_path, store, source)
+
+    assert imported.returncode == 0, imported.stderr
+    assert imported.stdout == f"{release}\n"
+    manifest = store / ".manifests" / f"{release}.manifest"
+    body = manifest.read_bytes()
+    assert body.startswith(b"shifty-assets-v2\n")
+    for asset in (path for path in source.rglob("*") if path.is_file()):
+        payload = asset.read_bytes()
+        digest = hashlib.sha256(payload).hexdigest()
+        relative = asset.relative_to(source).as_posix()
+        assert f"{digest}\t{len(payload)}\t{relative}\n".encode() in body
+    assert manifest.stat().st_mode & 0o777 == 0o444
+    verified = _helper(tmp_path, "verify", store.as_posix(), release, IMAGE_ID, OCI_REF)
+    assert verified.returncode == 0, verified.stderr
+    stored_identity = _helper(tmp_path, "identity", store.as_posix(), release)
+    assert stored_identity.returncode == 0, stored_identity.stderr
+    assert stored_identity.stdout == (
+        f"release={release}\nsource_sha={SOURCE_SHA}\nimage={IMAGE_ID}\noci_ref={OCI_REF}\n"
+    )
+    assert _stored_bytes(store) == {**before, f".manifests/{release}.manifest": body}
+
+    repeated = _import_build(tmp_path, store, source)
+    assert repeated.returncode == 0, repeated.stderr
+    assert repeated.stdout == imported.stdout
+    assert "ya estaba importado" in repeated.stderr
+    assert _stored_bytes(store) == {**before, f".manifests/{release}.manifest": body}
+    assert not list((store / ".staging").iterdir())
+
+    reserved = _import_assets(tmp_path, store, source, release)
+    assert reserved.returncode == 1
+    assert reserved.stdout == ""
+    assert "build release IDs are reserved" in reserved.stderr
+    assert _stored_bytes(store) == {**before, f".manifests/{release}.manifest": body}
+
+
+@pytest.mark.parametrize("same_assets", [True, False])
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+def test_import_build_can_record_distinct_builds_of_same_source(
+    tmp_path: Path, same_assets: bool
+) -> None:
+    store = tmp_path / "store"
+    original_source = _import_tree(tmp_path, "A")
+    original = _import_build(tmp_path, store, original_source)
+    assert original.returncode == 0, original.stderr
+    original_id = original.stdout.strip()
+    original_bytes = _stored_bytes(store)
+    shared = store / "assets" / "shared.js"
+    inode = shared.stat().st_ino
+    rebuilt_source = original_source if same_assets else _import_tree(tmp_path, "B")
+    rebuilt_image = "sha256:" + "d" * 64
+    rebuilt_ref = OCI_REF.partition("@")[0] + "@sha256:" + "e" * 64
+
+    rebuilt = _import_build(
+        tmp_path, store, rebuilt_source, image_id=rebuilt_image, oci_ref=rebuilt_ref
+    )
+
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    rebuilt_id = rebuilt.stdout.strip()
+    assert rebuilt_id != original_id
+    for release, image, ref in (
+        (original_id, IMAGE_ID, OCI_REF),
+        (rebuilt_id, rebuilt_image, rebuilt_ref),
+    ):
+        verified = _helper(tmp_path, "verify", store.as_posix(), release, image, ref)
+        assert verified.returncode == 0, verified.stderr
+    wrong_build = _helper(
+        tmp_path, "verify", store.as_posix(), original_id, rebuilt_image, rebuilt_ref
+    )
+    assert wrong_build.returncode == 1
+    assert wrong_build.stdout == ""
+    assert "artifact mismatch" in wrong_build.stderr
+    current_bytes = _stored_bytes(store)
+    assert {path: current_bytes[path] for path in original_bytes} == original_bytes
+    assert shared.stat().st_ino == inode
+    assert (store / "assets" / "chunk-B.js").exists() == (not same_assets)
+
+
+@pytest.mark.parametrize(
+    "change", ["replace", "add", "remove", "other-build-collision"]
+)
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+def test_import_build_rejects_conflicts_without_overwriting(
+    tmp_path: Path, change: str
+) -> None:
+    store = tmp_path / "store"
+    source = _import_tree(tmp_path, "A")
+    original = _import_build(tmp_path, store, source)
+    assert original.returncode == 0, original.stderr
+    before = _stored_bytes(store)
+    if change in ("replace", "other-build-collision"):
+        (source / "shared.js").write_bytes(b"conflicting content")
+    elif change == "add":
+        (source / "added.js").write_bytes(b"new content")
+    else:
+        (source / "chunk-A.js").unlink()
+    different_build = change == "other-build-collision"
+
+    result = _import_build(
+        tmp_path,
+        store,
+        source,
+        image_id="sha256:" + "d" * 64 if different_build else IMAGE_ID,
+    )
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert ("colision" if different_build else "different assets") in result.stderr
+    assert _stored_bytes(store) == before
+    assert not list((store / ".staging").iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+def test_import_build_rejects_existing_manifest_without_bound_identity(
+    tmp_path: Path,
+) -> None:
+    store, release, manifest = _manifest_fixture(tmp_path)
+    manifest.chmod(0o644)
+    manifest.write_bytes(
+        manifest.read_bytes()
+        .replace(b"shifty-assets-v2\n", b"shifty-assets-v1\n")
+        .replace(f"source_sha={SOURCE_SHA}\noci_ref={OCI_REF}\n".encode(), b"")
+    )
+    manifest.chmod(0o444)
+    before = _stored_bytes(store)
+    source = _import_tree(tmp_path, "A")
+
+    result = _import_build(tmp_path, store, source)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert (
+        f"legacy manifest for {release} has no recorded OCI reference" in result.stderr
+    )
+    assert _stored_bytes(store) == before
+    assert not list((store / ".staging").iterdir())

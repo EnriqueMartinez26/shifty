@@ -15,6 +15,7 @@ Usage: $0 <command> <args>
   prepare STORE
   validate STORE ASSET_DIR
   import STORE RELEASE IMAGE_ID ASSET_DIR
+  import-build STORE SOURCE_SHA IMAGE_ID OCI_REF ASSET_DIR
   release-id SOURCE_SHA IMAGE_ID OCI_REF
   identity STORE RELEASE_ID
   verify STORE RELEASE_ID [IMAGE_ID [OCI_REF]]
@@ -24,6 +25,7 @@ OCI_REF must be an explicit registry/repository@sha256:digest, never a tag.
 For v2, verify requires both IMAGE_ID and OCI_REF, or neither for integrity only.
 identity prints verified manifest fields. Neither command publishes assets.
 import publishes a legacy release atomically and requires flock; build IDs are reserved.
+import-build uses the same atomic publisher and prints the verified build ID.
 Matching immutable files are shared. Any content or identity conflict is rejected.
 EOF
   exit 1
@@ -307,12 +309,16 @@ clear_cleanup_signals() {
 
 write_manifest() {
   local release="$1" image_id="$2" imported_at="$3" entries="$4" output="$5"
-  local count total
+  local source_sha="$6" oci_ref="$7" version=1 count total
+  [[ -z "$source_sha" ]] || version=2
   count="$(wc -l <"$entries" | tr -d '[:space:]')"
   total="$(awk -F '\t' '{ total += $2 } END { printf "%.0f", total }' "$entries")"
   {
-    printf 'shifty-assets-v1\nrelease=%s\nimage=%s\nimported_at=%s\n' \
-      "$release" "$image_id" "$imported_at"
+    printf 'shifty-assets-v%s\nrelease=%s\nimage=%s\nimported_at=%s\n' \
+      "$version" "$release" "$image_id" "$imported_at"
+    if [[ "$version" = 2 ]]; then
+      printf 'source_sha=%s\noci_ref=%s\n' "$source_sha" "$oci_ref"
+    fi
     printf 'file_count=%s\ntotal_bytes=%s\nfiles_begin\n' "$count" "$total"
     cat -- "$entries"
   } >"$output"
@@ -354,6 +360,7 @@ cleanup_import() {
 
 cmd_import() {
   local store="$1" release="$2" image_id="$3" source
+  local source_sha="${5:-}" oci_ref="${6:-}"
   local entries expected manifest relative hash size dest temp parent
   source="$(realpath -m -s -- "$4")"
   valid_release "$release" || die "release invalido: $release"
@@ -361,7 +368,9 @@ cmd_import() {
   prepare_store "$store"
   acquire_store_lock
   manifest="$STORE/.manifests/$release.manifest"
-  [[ ! "$release" =~ ^build-[a-f0-9]{64}$ ]] || die "build release IDs are reserved; legacy import cannot register them"
+  if [[ -z "$source_sha" && "$release" =~ ^build-[a-f0-9]{64}$ ]]; then
+    die "build release IDs are reserved; legacy import cannot register them"
+  fi
   IMPORT_ENTRIES=""
   IMPORT_EXPECTED=""
   IMPORT_PUBLISHED=""
@@ -376,8 +385,8 @@ cmd_import() {
   IMPORT_PUBLISHED="$(mktemp "$STORE/.staging/published.XXXXXX")"
   validate_source "$source" "$entries"
   if [[ -e "$manifest" || -L "$manifest" ]]; then
-    verify_manifest "$STORE" "$release" "$image_id" "$manifest" ""
-    write_manifest "$release" "$image_id" "$MANIFEST_TIMESTAMP" "$entries" "$expected"
+    verify_manifest "$STORE" "$release" "$image_id" "$manifest" "$oci_ref"
+    write_manifest "$release" "$image_id" "$MANIFEST_TIMESTAMP" "$entries" "$expected" "$source_sha" "$oci_ref"
     cmp -s -- "$manifest" "$expected" ||
       die "release $release already exists with different assets; the immutable manifest was not overwritten"
     IMPORT_SUCCEEDED=1
@@ -431,10 +440,10 @@ cmd_import() {
     fi
   done <"$entries"
 
-  write_manifest "$release" "$image_id" "$(date +%s)" "$entries" "$expected"
+  write_manifest "$release" "$image_id" "$(date +%s)" "$entries" "$expected" "$source_sha" "$oci_ref"
   chmod 0444 -- "$expected"
   # Readers need no lock: validate all assets before the immutable manifest is visible.
-  verify_manifest "$STORE" "$release" "$image_id" "$expected" ""
+  verify_manifest "$STORE" "$release" "$image_id" "$expected" "$oci_ref"
   if ! ln -T -- "$expected" "$manifest" 2>/dev/null; then
     cmp -s -- "$manifest" "$expected" || die "manifest concurrente o incompatible para $release"
   fi
@@ -442,6 +451,13 @@ cmd_import() {
   cleanup_import
   clear_cleanup_signals
   printf 'release-assets: importado y verificado %s (%s)\n' "$release" "$image_id" >&2
+}
+
+cmd_import_build() {
+  local store="$1" source_sha="$2" image_id="$3" oci_ref="$4" source="$5" release
+  release="$(build_release_id "$source_sha" "$image_id" "$oci_ref")"
+  cmd_import "$store" "$release" "$image_id" "$source" "$source_sha" "$oci_ref"
+  printf '%s\n' "$release"
 }
 
 cmd_validate() {
@@ -473,6 +489,10 @@ case "${1:-}" in
   import)
     [[ "$#" = 5 ]] || usage
     cmd_import "$2" "$3" "$4" "$5"
+    ;;
+  import-build)
+    [[ "$#" = 6 ]] || usage
+    cmd_import_build "$2" "$3" "$4" "$5" "$6"
     ;;
   release-id)
     [[ "$#" = 4 ]] || usage
