@@ -497,6 +497,29 @@ The monthly backup drill can restore into staging (`docs/BACKUP_RESTORE_RUNBOOK.
 
 Run Locust from **another machine** (plan §9). The edge limits requests per client IP: `/api/` 20 r/s (burst 40), `/api/auth/` 3 r/s (burst 6), 40 connections per IP, all answered as `429 RATE_LIMITED`. A single load generator hits those limits long before the app does, so use several source IPs or raise the limits temporarily in the staging nginx config, and write down which one was used next to the results. The full procedure, pass criteria and the check script are in `docs/PERF_ACCEPTANCE.md`.
 
+### Standalone asset import (local or isolated QA only)
+
+The asset store is not wired into deployment here. To exercise a v2 import on a
+disposable Linux store outside the checkout, provide the full source Git SHA, the
+Docker config image ID, the frontend OCI digest reference, and the asset directory
+extracted from that exact artifact:
+
+```bash
+release_id="$(bash scripts/release-assets.sh import-build \
+  "$store" "$source_sha" "$image_id" "$oci_ref" "$asset_dir")"
+bash scripts/release-assets.sh verify "$store" "$release_id" "$image_id" "$oci_ref"
+```
+
+Use an explicit `registry/repository@sha256:…` reference, not a tag.
+`import-build` does not pull an image or verify registry provenance; the caller
+must resolve the image ID and extract the assets from the digest-pinned artifact.
+An identical retry returns the same ID without rewriting files. A rebuild with a
+different image identity gets a distinct ID, even at the same Git SHA. Existing
+asset paths can be shared only when the bytes match. On a conflict, keep the
+stored manifest and inspect the artifact and extracted files; do not delete the
+manifest or replace assets to force the import. Legacy `import` still writes v1
+manifests, which cannot prove an OCI reference.
+
 ## 7. What the edge answers by itself
 
 nginx returns canonical JSON for its own errors under `/api`: `502/503/504` as `UPSTREAM_UNAVAILABLE` with `Retry-After: 5`, `413` as `REQUEST_TOO_LARGE`, and `429` as `RATE_LIMITED`. During a plain (non-gradual) backend recreate, clients see `UPSTREAM_UNAVAILABLE` and retry.
