@@ -100,6 +100,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build y push
+        id: build-image
         uses: docker/build-push-action@v7.4.0
         with:
           context: ${{ matrix.context }}
@@ -132,6 +133,34 @@ jobs:
           provenance: false
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Write release descriptor
+        env:
+          IMAGE_SHA: ${{ env.IMAGE_SHA }}
+          IMAGE_REPOSITORY: ${{ env.REGISTRY }}/${{ env.OWNER }}/shifty-${{ matrix.service }}
+          IMAGE_DIGEST: ${{ steps.build-image.outputs.digest }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Buildx returned an invalid image digest" >&2
+            exit 1
+          fi
+          jq -n \
+            --arg source_sha "$IMAGE_SHA" \
+            --arg service "$SERVICE" \
+            --arg repository "$IMAGE_REPOSITORY" \
+            --arg digest "$IMAGE_DIGEST" \
+            '{schemaVersion: 1, source: {gitSha: $source_sha}, image: {service: $service, repository: $repository, digest: $digest, reference: ($repository + "@" + $digest)}}' \
+            > release-descriptor.json
+
+      - name: Upload release descriptor
+        uses: actions/upload-artifact@v7.0.0
+        with:
+          name: release-descriptor-${{ env.IMAGE_SHA }}-${{ matrix.service }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-descriptor.json
+          if-no-files-found: error
+          retention-days: 90
 
   retention:
     needs: build

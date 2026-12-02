@@ -804,3 +804,44 @@ def test_perf_sube_el_csv_aunque_falle() -> None:
     )
     assert subida["if"] == "always()"
     assert "perf" in subida["with"]["path"]
+
+
+def test_buildx_captura_el_digest_de_cada_imagen_publicada() -> None:
+    workflow = _yaml(BUILD)
+    job = workflow["jobs"]["build"]
+    build = next(
+        step
+        for step in job["steps"]
+        if str(step.get("uses", "")).startswith("docker/build-push-action@")
+    )
+    assert build.get("id") == "build-image"
+    assert build["with"]["push"] is True
+    descriptor = next(
+        step for step in job["steps"] if step.get("name") == "Write release descriptor"
+    )
+    assert descriptor["env"]["IMAGE_DIGEST"] == (
+        "${{ steps.build-image.outputs.digest }}"
+    )
+    assert "^sha256:[0-9a-f]{64}$" in descriptor["run"]
+
+
+def test_release_descriptor_publica_identidad_sha_y_referencia_por_digest() -> None:
+    workflow = _yaml(BUILD)
+    job = workflow["jobs"]["build"]
+    descriptor = next(
+        step for step in job["steps"] if step.get("name") == "Write release descriptor"
+    )
+    upload = next(
+        step
+        for step in job["steps"]
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    )
+    assert descriptor["env"]["IMAGE_SHA"] == "${{ env.IMAGE_SHA }}"
+    assert descriptor["env"]["SERVICE"] == "${{ matrix.service }}"
+    assert '--arg source_sha "$IMAGE_SHA"' in descriptor["run"]
+    assert "gitSha: $source_sha" in descriptor["run"]
+    assert "digest: $digest" in descriptor["run"]
+    assert '($repository + "@" + $digest)' in descriptor["run"]
+    assert upload["with"]["path"] == "release-descriptor.json"
+    assert "${{ env.IMAGE_SHA }}" in upload["with"]["name"]
+    assert "${{ matrix.service }}" in upload["with"]["name"]
