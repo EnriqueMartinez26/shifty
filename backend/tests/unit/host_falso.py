@@ -86,6 +86,7 @@ if [ "$1" = compose ]; then
         exit 0
       fi
       if [ "$2" = --images ]; then
+        [ -z "${FAKE_CONFIG_IMAGES_FAIL_ON:-}" ] || [ "${FAKE_CONFIG_IMAGES_FAIL_ON}" != "${APP_VERSION:-}" ] || exit 1
         shift 2
         for s in "$@"; do
           case "$s" in
@@ -98,7 +99,14 @@ if [ "$1" = compose ]; then
       exit "${FAKE_CONFIG_EXIT:-0}" ;;
     ps)
       case "$*" in
-        *" backend"*) cat "$ids_backend" 2>/dev/null; exit 0 ;;
+        *" backend"*)
+          [ -z "${FAKE_PS_BACKEND_FAIL_ON:-}" ] || [ "${FAKE_PS_BACKEND_FAIL_ON}" != "$APP_VERSION" ] || exit 1
+          if [ "$2" = -q ] && [ -f "$FAKE_DIR/stopped_backend_ids" ]; then
+            grep -vxFf "$FAKE_DIR/stopped_backend_ids" "$ids_backend" 2>/dev/null
+          else
+            cat "$ids_backend" 2>/dev/null
+          fi
+          exit 0 ;;
         *" frontend"*) cat "$ids_frontend" 2>/dev/null; exit 0 ;;
         *" db"*) [ -n "${FAKE_DB_DOWN:-}" ] || echo dbid; exit 0 ;;
         *" nginx"*) echo nginxid; exit 0 ;;
@@ -112,6 +120,8 @@ if [ "$1" = compose ]; then
     up)
       escala=$(printf '%s\n' "$*" | sed -n 's/.*--scale backend=\([0-9]*\).*/\1/p')
       if [ -n "$escala" ]; then
+        # Compose may start existing stopped containers with their old image.
+        rm -f "$FAKE_DIR/stopped_backend_ids"
         actuales=$(grep -c . "$ids_backend" 2>/dev/null || true)
         n=${actuales:-0}
         while [ "$n" -lt "$escala" ]; do
@@ -132,6 +142,10 @@ if [ "$1" = compose ]; then
         [ "${FAKE_UP_FRONTEND_FALLA_EN:-}" != "$APP_VERSION" ] || exit 1
         exit 0
       fi
+      case "$*" in
+        *" celery_worker "*)
+          [ -z "${FAKE_UP_WORKERS_FAIL_ON:-}" ] || [ "${FAKE_UP_WORKERS_FAIL_ON}" != "$APP_VERSION" ] || exit 1 ;;
+      esac
       exit "${FAKE_UP_EXIT:-0}" ;;
     exec)
       if [ "$3" = db ]; then
@@ -199,6 +213,14 @@ case "$1" in
     done
     # FAKE_INSPECT_EXIT: `docker inspect` que falla sin colgarse.
     exit "${FAKE_INSPECT_EXIT:-0}" ;;
+  stop)
+    [ -z "${APP_VERSION:-}" ] || [ "${FAKE_STOP_FAIL_ON:-}" != "$APP_VERSION" ] || exit 1
+    shift 3
+    for id in "$@"; do
+      if grep -qxF "$id" "$ids_backend" 2>/dev/null; then
+        printf '%s\n' "$id" >> "$FAKE_DIR/stopped_backend_ids"
+      fi
+    done ;;
   rm)
     shift
     for id in "$@"; do
@@ -240,6 +262,10 @@ case "$*" in
     sha="$(printf '%s\n' "$*" | sed -n 's/.*head_sha=\([A-Za-z0-9_.-]*\).*/\1/p')"
     [ -f "$FAKE_DIR/gh_runs" ] && sed "s/__SHA__/$sha/g" "$FAKE_DIR/gh_runs"
     exit "${FAKE_GH_EXIT:-0}" ;;
+  *shifty.example.com/*)
+    if [ -n "${FAKE_HEALTH_CURL_FAIL_ON:-}" ] && [ "$APP_VERSION" = "$FAKE_HEALTH_CURL_FAIL_ON" ]; then
+      exit 22
+    fi ;;
 esac
 exit "${FAKE_CURL_EXIT:-0}"
 """
@@ -727,6 +753,32 @@ class Host:
 def _ejecutable(ruta: Path, contenido: str) -> None:
     ruta.write_text(contenido, encoding="utf-8", newline="\n")
     ruta.chmod(0o755)
+
+
+_MV = r"""#!/bin/sh
+for dest do :; done
+case "$dest" in
+  */.deploy/"$FAKE_MARKER_FAIL_NAME")
+    if [ "${FAKE_MARKER_FAIL_ON:-}" = "$APP_VERSION" ]; then
+      printf '%s\n' 'simulated failure publishing deploy marker' >&2
+      exit 1
+    fi ;;
+esac
+exec "$FAKE_MV_REAL" "$@"
+"""
+
+
+def fail_marker_publish(host: Host, marker: str, version: str) -> None:
+    """Fail only the final rename of one marker, on the requested version."""
+    assert BASH is not None
+    mv = shutil.which("mv", path=str(Path(BASH).parent)) or shutil.which("mv")
+    assert mv, "mv from coreutils is required"
+    _ejecutable(host.raiz / "bin" / "mv", _MV)
+    host.env.update(
+        FAKE_MV_REAL=Path(mv).as_posix(),
+        FAKE_MARKER_FAIL_NAME=marker,
+        FAKE_MARKER_FAIL_ON=version,
+    )
 
 
 def escribir_meminfo(

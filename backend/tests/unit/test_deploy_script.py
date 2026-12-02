@@ -27,6 +27,7 @@ from tests.unit.host_falso import (
     corrida_de_quality,
     crear_host,
     escribir_corridas_de_quality,
+    fail_marker_publish,
     flags_rechazados_por_compose,
 )
 
@@ -349,14 +350,17 @@ def test_rollback_sin_version_previa_falla_claro(host: Host) -> None:
     assert not _hay(host.llamadas(), r"compose up")
 
 
-def test_un_deploy_en_curso_frena_otro(host: Host) -> None:
+@pytest.mark.parametrize("command", ["deploy", "rollback"])
+def test_un_deploy_en_curso_frena_otro(host: Host, command: str) -> None:
     _preparar_deploy(host)
     (host.repo / ".deploy" / "lock").mkdir()
 
-    resultado = host.correr("deploy.sh", "deploy", APP_VERSION="v2", **_BASE_DEPLOY)
+    resultado = host.correr("deploy.sh", command, APP_VERSION="v2", **_BASE_DEPLOY)
 
     assert resultado.returncode != 0
     assert "lock" in resultado.stderr
+    assert not _alerts(resultado.stderr)
+    assert not _hay(host.llamadas(), r"compose (pull|run|up)")
     assert (host.repo / ".deploy" / "lock").exists(), "borro el lock de otro deploy"
 
 
@@ -520,10 +524,308 @@ def test_rollback_sin_la_imagen_previa_falla_con_alerta_y_no_toca_nada(
     )
 
     assert resultado.returncode == 2
-    assert "ALERTA" in resultado.stderr
+    assert resultado.stderr.count("ALERTA:") == 1
     assert "shifty-backend:v1" in resultado.stderr
     assert not _hay(host.llamadas(), r"compose up")
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v2"
+
+
+# --- Rollback failure routing and marker consistency ------------------------
+
+
+def _alerts(stderr: str) -> list[str]:
+    return [line for line in stderr.splitlines() if "ALERTA:" in line]
+
+
+def _assert_release_state(host: Host, *, current: str, previous: str) -> None:
+    state = host.repo / ".deploy"
+    assert (state / "current").read_text(encoding="utf-8").strip() == current
+    assert (state / "previous").read_text(encoding="utf-8").strip() == previous
+    assert not (state / "lock").exists()
+    assert sorted(path.name for path in state.iterdir()) == ["current", "previous"]
+
+
+@pytest.mark.parametrize(
+    ("extra", "code", "phase", "backend_changed", "frontend_changed"),
+    [
+        ({"FAKE_CONFIG_EXIT": "1"}, 1, "preflight", False, False),
+        ({"FAKE_CONFIG_IMAGES_FAIL_ON": "v1"}, 2, "imagenes locales", False, False),
+        (
+            {"FAKE_PS_BACKEND_FAIL_ON": "v1"},
+            2,
+            "docker compose ps -aq backend",
+            False,
+            False,
+        ),
+        ({"FAKE_UP_WORKERS_FAIL_ON": "v1"}, 2, "workers", True, True),
+        ({"FAKE_NGINX_EXIT": "1"}, 2, "el borde no recargo", True, True),
+        ({"FAKE_HEALTH_CURL_FAIL_ON": "v1"}, 2, "fallo la compuerta", True, True),
+    ],
+    ids=["preflight", "images", "backend-ps", "workers", "edge-reload", "gate"],
+)
+def test_manual_rollback_reports_the_failing_phase_once(
+    host: Host,
+    extra: dict[str, str],
+    code: int,
+    phase: str,
+    backend_changed: bool,
+    frontend_changed: bool,
+) -> None:
+    _con_previous(host, actual="v2", previa="v1")
+
+    result = host.correr(
+        "deploy.sh",
+        "rollback",
+        ALERT_WEBHOOK_URL="https://hook",
+        **_BASE_DEPLOY,
+        **extra,
+    )
+
+    assert result.returncode == code, result.stderr
+    alerts = _alerts(result.stderr)
+    assert len(alerts) == 1, alerts
+    assert "ROLLBACK" in alerts[0] and phase in alerts[0], alerts
+    assert sum(ll.endswith("https://hook") for ll in host.llamadas()) == 1
+    assert "rollback: ok" not in result.stderr
+    assert not _hay(host.llamadas(), r"alembic")
+    _assert_release_state(
+        host, current="v1" if phase == "fallo la compuerta" else "v2", previous="v1"
+    )
+    backend = (host.fake / "backend_ids").read_text().split()
+    frontend = (host.fake / "frontend_ids").read_text().split()
+    assert backend == (["new3-v1", "new4-v1"] if backend_changed else ["old1", "old2"])
+    assert frontend == (["front-new2-v1"] if frontend_changed else ["front-old1"])
+
+
+def test_rollback_does_not_mistake_restarted_old_replicas_for_target(
+    host: Host,
+) -> None:
+    _con_previous(host, actual="v2", previa="v1")
+    (host.fake / "backend_ids").write_text(
+        "old1\nold2\nstale1-v3\nstale2-v3\n", encoding="utf-8", newline="\n"
+    )
+    (host.fake / "stopped_backend_ids").write_text(
+        "stale1-v3\nstale2-v3\n", encoding="utf-8", newline="\n"
+    )
+
+    result = host.correr("deploy.sh", "rollback", **_BASE_DEPLOY)
+
+    assert result.returncode == 0, result.stderr
+    assert not _alerts(result.stderr)
+    _assert_release_state(host, current="v1", previous="v1")
+    assert (host.fake / "backend_ids").read_text().split() == ["new5-v1", "new6-v1"]
+    assert _hay(host.llamadas(), r"docker rm old1 old2 stale1-v3 stale2-v3$")
+    assert not _hay(host.llamadas(), r"alembic")
+
+
+def test_failed_rollback_restores_stopped_backend_replica_state(host: Host) -> None:
+    _con_previous(host, actual="v2", previa="v1")
+    (host.fake / "backend_ids").write_text(
+        "old1\nold2\nstale1-v3\n", encoding="utf-8", newline="\n"
+    )
+    stopped = host.fake / "stopped_backend_ids"
+    stopped.write_text("stale1-v3\n", encoding="utf-8", newline="\n")
+
+    result = host.correr(
+        "deploy.sh", "rollback", FAKE_UP_BACKEND_EXIT="1", **_BASE_DEPLOY
+    )
+
+    assert result.returncode == 2, result.stderr
+    alerts = _alerts(result.stderr)
+    assert len(alerts) == 1 and "backend" in alerts[0], alerts
+    assert (host.fake / "backend_ids").read_text().split() == [
+        "old1",
+        "old2",
+        "stale1-v3",
+    ]
+    assert stopped.read_text().split() == ["stale1-v3"]
+    assert _hay(host.llamadas(), r"docker stop -t \d+ stale1-v3$")
+    _assert_release_state(host, current="v2", previous="v1")
+
+
+def test_manual_rollback_preserves_current_on_failed_atomic_publish(host: Host) -> None:
+    _con_previous(host, actual="v2", previa="v1")
+    fail_marker_publish(host, "current", "v1")
+
+    result = host.correr("deploy.sh", "rollback", **_BASE_DEPLOY)
+
+    assert result.returncode == 2, result.stderr
+    alerts = _alerts(result.stderr)
+    assert len(alerts) == 1 and "current" in alerts[0], alerts
+    assert "docker compose ps" in alerts[0]
+    assert not _hay(host.llamadas(), r"/api/ops/health/ready")
+    assert (host.fake / "backend_ids").read_text().split() == ["new3-v1", "new4-v1"]
+    assert (host.fake / "frontend_ids").read_text().split() == ["front-new2-v1"]
+    _assert_release_state(host, current="v2", previous="v1")
+
+
+def test_manual_rollback_reports_failed_replica_cleanup(host: Host) -> None:
+    _con_previous(host, actual="v2", previa="v1")
+    state = host.repo / ".deploy"
+    before = {name: (state / name).read_bytes() for name in ("current", "previous")}
+    docker = host.raiz / "bin" / "docker"
+    original = docker.read_text(encoding="utf-8")
+    assert "  rm)\n" in original
+    docker.write_text(
+        original.replace("  rm)\n", "  rm)\n    exit 1\n"),
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    result = host.correr(
+        "deploy.sh", "rollback", FAKE_UP_BACKEND_EXIT="1", **_BASE_DEPLOY
+    )
+
+    assert result.returncode == 2, result.stderr
+    alerts = _alerts(result.stderr)
+    assert len(alerts) == 1, alerts
+    assert "docker rm -f" in alerts[0], alerts
+    assert "puede haber servicios de distintas versiones" in alerts[0], alerts
+    assert {name: (state / name).read_bytes() for name in before} == before
+    assert not (state / "lock").exists()
+
+
+def test_failed_rollback_reports_failed_stopped_replica_restoration(
+    host: Host,
+) -> None:
+    _con_previous(host, actual="v2", previa="v1")
+    (host.fake / "backend_ids").write_text(
+        "old1\nold2\nstale1-v3\n", encoding="utf-8", newline="\n"
+    )
+    (host.fake / "stopped_backend_ids").write_text(
+        "stale1-v3\n", encoding="utf-8", newline="\n"
+    )
+    state = host.repo / ".deploy"
+    before = {name: (state / name).read_bytes() for name in ("current", "previous")}
+
+    result = host.correr(
+        "deploy.sh",
+        "rollback",
+        FAKE_UP_BACKEND_EXIT="1",
+        FAKE_STOP_FAIL_ON="v1",
+        **_BASE_DEPLOY,
+    )
+
+    assert result.returncode == 2, result.stderr
+    alerts = _alerts(result.stderr)
+    assert len(alerts) == 1, alerts
+    assert "replicas detenidas" in alerts[0] and "docker stop" in alerts[0]
+    assert "puede haber servicios de distintas versiones" in alerts[0]
+    assert {name: (state / name).read_bytes() for name in before} == before
+    assert not (state / "lock").exists()
+
+
+@pytest.mark.parametrize(
+    "fail_on", ["", "v1", "v2"], ids=["restored", "rollback", "deploy"]
+)
+def test_automatic_rollback_accounts_for_marker_changes(
+    host: Host, fail_on: str
+) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+    if fail_on:
+        fail_marker_publish(host, "current", fail_on)
+
+    result = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_HEALTH_CURL_FAIL_ON="v2",
+        ALERT_WEBHOOK_URL="https://hook",
+        **_BASE_DEPLOY,
+    )
+
+    expected_code = 2 if fail_on == "v1" else 1
+    assert result.returncode == expected_code, result.stderr
+    alerts = _alerts(result.stderr)
+    assert len(alerts) == expected_code, alerts
+    assert "deploy v2" in alerts[0]
+    assert ("current" if fail_on == "v2" else "fallo la compuerta") in alerts[0]
+    if fail_on == "v1":
+        assert "ROLLBACK" in alerts[1] and "current" in alerts[1]
+    else:
+        assert "rollback: ok, corre v1" in result.stderr
+    assert sum(ll.endswith("https://hook") for ll in host.llamadas()) == expected_code
+    assert sum("alembic upgrade" in ll for ll in host.llamadas()) == 1
+    _assert_release_state(
+        host, current="v2" if fail_on == "v1" else "v1", previous="v1"
+    )
+    assert (host.fake / "backend_ids").read_text().split() == ["new3-v1", "new4-v1"]
+    assert (host.fake / "frontend_ids").read_text().split() == ["front-new2-v1"]
+
+
+def test_automatic_rollback_missing_image_has_one_terminal_alert(host: Host) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+
+    result = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_HEALTH_CURL_FAIL_ON="v2",
+        FAKE_MISSING_TAG="v1",
+        ALERT_WEBHOOK_URL="https://hook",
+        **_BASE_DEPLOY,
+    )
+
+    assert result.returncode == 2, result.stderr
+    alerts = _alerts(result.stderr)
+    assert len(alerts) == 2, alerts
+    assert "deploy v2" in alerts[0] and "fallo la compuerta" in alerts[0]
+    assert "ROLLBACK" in alerts[1] and "faltan imagenes locales" in alerts[1]
+    assert sum(ll.endswith("https://hook") for ll in host.llamadas()) == 2
+    assert "shifty-backend:v1" in result.stderr
+    assert (host.fake / "backend_ids").read_text().split() == ["new3-v2", "new4-v2"]
+    assert (host.fake / "frontend_ids").read_text().split() == ["front-new2-v2"]
+    _assert_release_state(host, current="v2", previous="v1")
+
+
+def test_deploy_recovers_when_backend_removal_could_have_changed_state(
+    host: Host,
+) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+
+    result = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_STOP_FAIL_ON="v2",
+        **_BASE_DEPLOY,
+    )
+
+    assert result.returncode == 1, result.stderr
+    alerts = _alerts(result.stderr)
+    assert len(alerts) == 1 and "backend" in alerts[0], alerts
+    assert "docker stop" in alerts[0]
+    assert "puede haber servicios de distintas versiones" in alerts[0]
+    assert "rollback: ok, corre v1" in result.stderr
+    assert (host.fake / "backend_ids").read_text().split() == ["new5-v1", "new6-v1"]
+    assert (host.fake / "frontend_ids").read_text().split() == ["front-new2-v1"]
+    _assert_release_state(host, current="v1", previous="v1")
+
+
+@pytest.mark.parametrize(
+    ("extra", "phase"),
+    [
+        ({"FAKE_PULL_EXIT": "1"}, "pull"),
+        ({"FAKE_MIGRATE_EXIT": "1"}, "migracion"),
+        ({"FAKE_PREVIOUS_WRITE": "1"}, "previous"),
+    ],
+    ids=["pull", "migration", "marker"],
+)
+def test_deploy_failure_before_rollout_preserves_the_rollback_target(
+    host: Host, extra: dict[str, str], phase: str
+) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+    if phase == "previous":
+        fail_marker_publish(host, "previous", "v2")
+
+    result = host.correr(
+        "deploy.sh", "deploy", APP_VERSION="v2", **_BASE_DEPLOY, **extra
+    )
+
+    assert result.returncode == 1, result.stderr
+    assert phase in result.stderr
+    assert not _hay(host.llamadas(), r"compose up")
+    _assert_release_state(host, current="v1", previous="v0")
 
 
 # --- frontend sin corte (2026-10-15, produccion) -----------------------------
