@@ -142,6 +142,17 @@ version_en_curso() {
   case "$imagen" in *:*) printf '%s\n' "${imagen##*:}" ;; esac
 }
 
+# Publish one complete marker or leave the previous contents in place.
+escribir_marcador() {
+  local destino="$estado_dir/$1" temporal
+  temporal="$(mktemp "$destino.XXXXXX")" || return 1
+  if printf '%s\n' "$2" >"$temporal" && mv -fT -- "$temporal" "$destino"; then
+    return 0
+  fi
+  rm -f -- "$temporal"
+  return 1
+}
+
 version_mayor_o_igual() {
   [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n 1)" = "$2" ]
 }
@@ -581,7 +592,7 @@ desplegar_version() {
   frontend_gradual || return 1
   resto_de_la_app || return 1
   recargar_nginx || return 1
-  printf '%s\n' "$version" >"$estado_dir/current"
+  escribir_marcador current "$version" || return 1
   compuerta
 }
 
@@ -617,7 +628,8 @@ cmd_deploy() {
     redeploy=1
     log "deploy: redeploy de la misma version $nueva; previous sigue en $(head -n 1 "$estado_dir/previous" 2>/dev/null || echo '(ninguna)')"
   elif [ -n "$anterior" ]; then
-    printf '%s\n' "$anterior" >"$estado_dir/previous"
+    escribir_marcador previous "$anterior" ||
+      die "deploy: no se pudo escribir .deploy/previous; revisar permisos y espacio en .deploy. No se recreo ningun servicio."
   fi
   log "deploy: ${anterior:-(sin version previa)} -> $nueva"
 
@@ -638,7 +650,7 @@ cmd_deploy() {
   frontend_gradual || codigo_front=$?
   case "$codigo_front" in
     0)
-      if resto_de_la_app && recargar_nginx && printf '%s\n' "$nueva" >"$estado_dir/current" && compuerta; then
+      if resto_de_la_app && recargar_nginx && escribir_marcador current "$nueva" && compuerta; then
         log "deploy: ok, corre $nueva"
         return 0
       fi

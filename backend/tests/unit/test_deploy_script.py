@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -257,6 +258,112 @@ def test_deploy_de_otra_version_guarda_la_que_corria_como_previous(
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v2"
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v3"
     assert "redeploy" not in resultado.stderr
+
+
+def test_failed_atomic_previous_publication_preserves_rollback_target(
+    host: Host,
+) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+    state = host.repo / ".deploy"
+    markers_before = {
+        name: (state / name).read_bytes() for name in ("current", "previous")
+    }
+    failing_mv_dir = host.raiz / "failing-mv"
+    failing_mv_dir.mkdir()
+    failing_mv = failing_mv_dir / "mv"
+    failing_mv.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8", newline="\n")
+    failing_mv.chmod(0o755)
+    host.env["PATH"] = os.pathsep.join((str(failing_mv_dir), host.env["PATH"]))
+
+    result = host.correr("deploy.sh", "deploy", APP_VERSION="v2", **_BASE_DEPLOY)
+
+    assert result.returncode == 1, result.stderr
+    assert "previous" in result.stderr
+    assert not _hay(host.llamadas(), r"compose up")
+    assert {
+        name: (state / name).read_bytes() for name in markers_before
+    } == markers_before
+    assert not list(state.glob("previous.*"))
+
+
+def test_failed_mktemp_for_previous_preserves_markers_before_rollout(
+    host: Host,
+) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+    state = host.repo / ".deploy"
+    markers_before = {
+        name: (state / name).read_bytes() for name in ("current", "previous")
+    }
+    real_mktemp = shutil.which("mktemp", path=host.env["PATH"])
+    assert real_mktemp is not None
+    failing_mktemp_dir = host.raiz / "failing-mktemp"
+    failing_mktemp_dir.mkdir()
+    failing_mktemp = failing_mktemp_dir / "mktemp"
+    failing_mktemp.write_text(
+        "#!/bin/sh\n"
+        'case "${1-}" in */.deploy/previous.XXXXXX) exit 1 ;; esac\n'
+        f'exec "{Path(real_mktemp).as_posix()}" "$@"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    failing_mktemp.chmod(0o755)
+    host.env["PATH"] = os.pathsep.join((str(failing_mktemp_dir), host.env["PATH"]))
+
+    result = host.correr("deploy.sh", "deploy", APP_VERSION="v2", **_BASE_DEPLOY)
+
+    assert result.returncode == 1, result.stderr
+    assert "no se pudo escribir .deploy/previous" in result.stderr
+    calls = host.llamadas()
+    assert not _hay(calls, r"docker compose pull")
+    assert not _hay(calls, r"docker compose run")
+    assert not _hay(calls, r"docker compose up")
+    assert {
+        name: (state / name).read_bytes() for name in markers_before
+    } == markers_before
+    assert not list(state.glob("previous.*"))
+
+
+def test_failed_current_publication_auto_rollback_reports_terminal_failure(
+    host: Host,
+) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+    state = host.repo / ".deploy"
+    current_before = (state / "current").read_bytes()
+    real_mv = shutil.which("mv", path=host.env["PATH"])
+    assert real_mv is not None
+    failing_mv_dir = host.raiz / "failing-current-mv"
+    failing_mv_dir.mkdir()
+    failing_mv = failing_mv_dir / "mv"
+    failing_mv.write_text(
+        "#!/bin/sh\n"
+        'destination=""\n'
+        'for argument do destination="$argument"; done\n'
+        'case "${destination##*/}" in current) exit 1 ;; esac\n'
+        f'exec "{Path(real_mv).as_posix()}" "$@"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    failing_mv.chmod(0o755)
+    host.env["PATH"] = os.pathsep.join((str(failing_mv_dir), host.env["PATH"]))
+
+    result = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        DEPLOY_AUTO_ROLLBACK="1",
+        **_BASE_DEPLOY,
+    )
+
+    assert result.returncode == 2, result.stderr
+    alerts = [line for line in result.stderr.splitlines() if "ALERTA:" in line]
+    assert len(alerts) == 2, alerts
+    assert "rollback a v1" in alerts[0]
+    assert "ROLLBACK a v1" in alerts[1]
+    assert (state / "current").read_bytes() == current_before
+    assert (state / "previous").read_text(encoding="utf-8").splitlines() == ["v1"]
+    backend_ids = (host.fake / "backend_ids").read_text(encoding="utf-8").split()
+    assert backend_ids and all(container.endswith("-v1") for container in backend_ids)
+    assert not list(state.glob("current.*"))
 
 
 def test_compuerta_fallida_en_un_redeploy_no_hace_rollback_y_conserva_previous(
