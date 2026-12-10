@@ -415,6 +415,8 @@ recargar_nginx() {
 # fijar container_name (un nombre fijo impide una segunda replica).
 servicio_gradual() {
   local servicio="$1" replicas="$2"
+  DEPLOY_ROLLOUT_FAILURE=""
+  DEPLOY_ROLLOUT_RECOVERY_FAILURE=""
   if [ "$DEPLOY_ROLLING" != 1 ]; then
     log "$servicio: recreacion directa (DEPLOY_ROLLING=0): 5-10 s de 502"
     docker compose up -d --no-deps --no-build --remove-orphans --wait --wait-timeout "$DEPLOY_WAIT_TIMEOUT" "$servicio" || return 1
@@ -436,10 +438,16 @@ servicio_gradual() {
   done
 
   if [ "$fallo" = 1 ]; then
+    local salida_limpieza=""
     if [ "${#nuevas[@]}" -gt 0 ]; then
-      docker rm -f "${nuevas[@]}" >/dev/null || true
+      if ! salida_limpieza="$(docker rm -f "${nuevas[@]}" 2>&1)"; then
+        DEPLOY_ROLLOUT_FAILURE="$servicio: las replicas nuevas no quedaron sanas y falló su limpieza (${nuevas[*]})${salida_limpieza:+: $salida_limpieza}; las replicas anteriores siguen activas"
+      fi
     fi
-    log "$servicio: las replicas nuevas no quedaron sanas en ${DEPLOY_WAIT_TIMEOUT} s; se descartaron y siguen las viejas"
+    if [ -z "$DEPLOY_ROLLOUT_FAILURE" ]; then
+      DEPLOY_ROLLOUT_FAILURE="$servicio: las replicas nuevas no quedaron sanas en ${DEPLOY_WAIT_TIMEOUT} s; se descartaron y siguen las viejas"
+    fi
+    log "$DEPLOY_ROLLOUT_FAILURE"
     log "$servicio: si el error dice container_name, el servicio no se puede escalar (DEPLOY_ROLLING=0)"
     return 1
   fi
@@ -453,10 +461,54 @@ servicio_gradual() {
   # imagen o la config de nginx.
   sleep "$DEPLOY_DNS_SETTLE"
   if [ "${#viejas[@]}" -gt 0 ]; then
-    docker stop -t "$DEPLOY_STOP_TIMEOUT" "${viejas[@]}" >/dev/null || return 1
-    docker rm "${viejas[@]}" >/dev/null || return 1
+    local fase_fallo="" salida_fallo=""
+    if ! salida_fallo="$(docker stop -t "$DEPLOY_STOP_TIMEOUT" "${viejas[@]}" 2>&1)"; then
+      fase_fallo="detener replicas anteriores (${viejas[*]})${salida_fallo:+: $salida_fallo}"
+    fi
+    if [ -z "$fase_fallo" ]; then
+      if ! salida_fallo="$(docker rm "${viejas[@]}" 2>&1)"; then
+        fase_fallo="limpiar replicas anteriores (${viejas[*]})${salida_fallo:+: $salida_fallo}"
+      fi
+    fi
+    if [ -n "$fase_fallo" ]; then
+      local recuperacion=""
+      if restaurar_replicas "${viejas[@]}"; then
+        if ! docker rm -f "${nuevas[@]}" >/dev/null; then
+          recuperacion="; no se pudieron limpiar todas las replicas nuevas y pueden quedar ambas versiones activas"
+        fi
+      else
+        recuperacion="; falló la restauración de replicas anteriores (${DEPLOY_ROLLOUT_RECOVERY_FAILURE}), las nuevas siguen activas para preservar servicio"
+      fi
+      DEPLOY_ROLLOUT_FAILURE="$servicio: falló $fase_fallo$recuperacion"
+      log "$DEPLOY_ROLLOUT_FAILURE"
+      return 1
+    fi
   fi
   log "$servicio: ${#nuevas[@]} replicas nuevas sirviendo"
+}
+
+# Recupera las replicas previas que todavía existen. No borra las nuevas hasta
+# confirmar que las anteriores volvieron a estar activas.
+restaurar_replicas() {
+  local id estado fallo=0
+  DEPLOY_ROLLOUT_RECOVERY_FAILURE=""
+  for id in "$@"; do
+    estado="$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null)" || {
+      log "restauración: no se pudo inspeccionar la replica anterior $id"
+      DEPLOY_ROLLOUT_RECOVERY_FAILURE="${DEPLOY_ROLLOUT_RECOVERY_FAILURE:+$DEPLOY_ROLLOUT_RECOVERY_FAILURE; }no se pudo inspeccionar $id"
+      fallo=1
+      continue
+    }
+    if [ "$estado" != true ]; then
+      local salida_inicio=""
+      if ! salida_inicio="$(docker start "$id" 2>&1)"; then
+        log "restauración: no se pudo iniciar la replica anterior $id${salida_inicio:+: $salida_inicio}"
+        DEPLOY_ROLLOUT_RECOVERY_FAILURE="${DEPLOY_ROLLOUT_RECOVERY_FAILURE:+$DEPLOY_ROLLOUT_RECOVERY_FAILURE; }no se pudo iniciar $id${salida_inicio:+: $salida_inicio}"
+        fallo=1
+      fi
+    fi
+  done
+  [ "$fallo" = 0 ]
 }
 
 backend_gradual() {
@@ -628,7 +680,8 @@ cmd_deploy() {
   migrar
 
   if ! backend_gradual; then
-    alert "deploy $nueva: el backend nuevo no quedo sano" "Siguen sirviendo las replicas de ${anterior:-antes}. La migracion ya corrio (expand/contract)."
+    local detalle_backend="${DEPLOY_ROLLOUT_FAILURE:-el backend nuevo no quedo sano}"
+    alert "deploy $nueva: $detalle_backend" "El deploy se interrumpió antes de publicar el marcador current. Versión previa: ${anterior:-ninguna}. La migración ya corrió (expand/contract). Verificar docker compose ps y los logs del servicio."
     exit 1
   fi
   # Un frontend nuevo que no queda sano cae aca: siguen la SPA vieja y el

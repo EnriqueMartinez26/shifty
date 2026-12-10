@@ -200,6 +200,133 @@ def test_backend_nuevo_que_no_queda_sano_se_descarta_y_quedan_los_viejos(
     assert ids == ["old1", "old2"]
 
 
+def test_fallo_parcial_al_detener_replicas_restaura_el_servicio_anterior(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_STOP_FAIL_ID="old2",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode != 0
+    llamadas = host.llamadas()
+    assert _hay(llamadas, r"docker start old1$")
+    assert not _hay(llamadas, r"docker start old2$")
+    assert _hay(llamadas, r"docker rm -f .*new.*-v2")
+    assert (host.fake / "stopped_ids").read_text().split() == []
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert resultado.stderr.count("ALERTA:") == 1
+    assert "old2" in resultado.stderr
+
+
+def test_fallo_de_restauracion_conserva_el_error_original_y_alerta_una_vez(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_STOP_FAIL_ID="old2",
+        FAKE_START_FAIL_ID="old1",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode != 0
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert resultado.stderr.count("ALERTA:") == 1
+    mensaje = resultado.stderr
+    assert "old2" in mensaje
+    assert "old1" in mensaje
+
+
+def test_fallo_al_limpiar_replicas_expone_la_restauracion_incompleta(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_RM_FAIL_ID="old2",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode != 0
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert resultado.stderr.count("ALERTA:") == 1
+    assert "old2" in resultado.stderr
+    assert "old1" in resultado.stderr
+    ids_backend = (host.fake / "backend_ids").read_text().split()
+    assert "old1" not in ids_backend
+    assert "old2" in ids_backend
+    assert all(
+        container_id.startswith("new")
+        for container_id in ids_backend
+        if container_id != "old2"
+    )
+    assert (host.fake / "stopped_ids").read_text().split() == []
+
+
+def test_fallo_de_limpieza_de_replicas_nuevas_no_oculta_el_fallo_de_arranque(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_UP_BACKEND_EXIT="1",
+        FAKE_RM_FAIL_ID="new4-v2",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode != 0
+    assert resultado.stderr.count("ALERTA:") == 1
+    assert "no quedaron sanas" in resultado.stderr
+    assert "new4-v2" in resultado.stderr
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert (host.fake / "backend_ids").read_text().split() == [
+        "old1",
+        "old2",
+        "new4-v2",
+    ]
+    assert not (host.fake / "stopped_ids").exists()
+
+
+def test_rollback_manual_con_fallo_parcial_restaura_la_version_en_curso(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v2")
+    (host.repo / ".deploy" / "previous").write_text("v1\n", encoding="utf-8")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "rollback",
+        FAKE_STOP_FAIL_ID="old2",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode != 0
+    assert resultado.stderr.count("ALERTA:") == 1
+    assert "old2" in resultado.stderr
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v2"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert (host.fake / "stopped_ids").read_text().split() == []
+
+
 def test_compuerta_fallida_vuelve_a_la_version_anterior_sin_migrar(
     host: Host,
 ) -> None:

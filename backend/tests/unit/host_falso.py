@@ -173,6 +173,30 @@ if [ "$1" = compose ]; then
   esac
 fi
 case "$1" in
+  stop)
+    shift
+    if [ "$1" = "-t" ]; then shift 2; fi
+    for id in "$@"; do
+      if [ "$id" = "${FAKE_STOP_FAIL_ID:-}" ]; then
+        echo "injected stop failure for $id" >&2
+        exit 1
+      fi
+      printf '%s\n' "$id" >> "$FAKE_DIR/stopped_ids"
+    done
+    exit 0 ;;
+  start)
+    shift; fallo=0
+    for id in "$@"; do
+      if [ "$id" = "${FAKE_START_FAIL_ID:-}" ]; then
+        echo "injected start failure for $id" >&2
+        fallo=1
+        continue
+      fi
+      [ -f "$FAKE_DIR/stopped_ids" ] || continue
+      grep -v -x "$id" "$FAKE_DIR/stopped_ids" > "$FAKE_DIR/stopped_ids.tmp" || true
+      mv "$FAKE_DIR/stopped_ids.tmp" "$FAKE_DIR/stopped_ids"
+    done
+    exit "$fallo" ;;
   # FAKE_PS_EXIT: `docker ps` que falla sin colgarse (daemon caido: "Cannot
   # connect to the Docker daemon").
   ps) for id in ${FAKE_UNHEALTHY_IDS:-}; do echo "$id"; done; exit "${FAKE_PS_EXIT:-0}" ;;
@@ -187,6 +211,19 @@ case "$1" in
   inspect)
     formato="$3"; shift 3
     for id in "$@"; do
+      if [ "$formato" = "{{.State.Running}}" ]; then
+        presente=0
+        for ids in "$ids_backend" "$ids_frontend"; do
+          [ -f "$ids" ] && grep -q -x "$id" "$ids" && presente=1
+        done
+        [ "$presente" = 1 ] || exit 1
+        if [ -f "$FAKE_DIR/stopped_ids" ] && grep -q -x "$id" "$FAKE_DIR/stopped_ids"; then
+          echo false
+        else
+          echo true
+        fi
+        continue
+      fi
       # Servicio por convencion de nombre: shifty-<servicio>-<n>.
       svc="${id%-[0-9]*}"; svc="${svc#shifty-}"
       case "$formato" in
@@ -203,11 +240,16 @@ case "$1" in
     shift
     for id in "$@"; do
       [ "$id" = -f ] && continue
+      [ "$id" != "${FAKE_RM_FAIL_ID:-}" ] || exit 1
       for ids in "$ids_backend" "$ids_frontend"; do
         [ -f "$ids" ] || continue
         grep -v -x "$id" "$ids" > "$ids.tmp" 2>/dev/null || true
         mv "$ids.tmp" "$ids"
       done
+      if [ -f "$FAKE_DIR/stopped_ids" ]; then
+        grep -v -x "$id" "$FAKE_DIR/stopped_ids" > "$FAKE_DIR/stopped_ids.tmp" || true
+        mv "$FAKE_DIR/stopped_ids.tmp" "$FAKE_DIR/stopped_ids"
+      fi
     done ;;
   # FAKE_RESTART_FALLA=<nombre>: solo el restart de ese contenedor falla (13/11:
   # dockerd devolvia "context deadline exceeded").
