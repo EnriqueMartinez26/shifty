@@ -213,7 +213,7 @@ def test_fallo_parcial_al_detener_replicas_restaura_el_servicio_anterior(
         **_BASE_DEPLOY,
     )
 
-    assert resultado.returncode != 0
+    assert resultado.returncode == 1
     llamadas = host.llamadas()
     assert _hay(llamadas, r"docker start old1$")
     assert not _hay(llamadas, r"docker start old2$")
@@ -222,7 +222,7 @@ def test_fallo_parcial_al_detener_replicas_restaura_el_servicio_anterior(
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
     assert resultado.stderr.count("ALERTA:") == 1
-    assert "old2" in resultado.stderr
+    assert "injected stop failure for old2" in resultado.stderr
 
 
 def test_fallo_de_restauracion_conserva_el_error_original_y_alerta_una_vez(
@@ -239,13 +239,13 @@ def test_fallo_de_restauracion_conserva_el_error_original_y_alerta_una_vez(
         **_BASE_DEPLOY,
     )
 
-    assert resultado.returncode != 0
+    assert resultado.returncode == 1
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
     assert resultado.stderr.count("ALERTA:") == 1
     mensaje = resultado.stderr
-    assert "old2" in mensaje
-    assert "old1" in mensaje
+    assert "injected stop failure for old2" in mensaje
+    assert "injected start failure for old1" in mensaje
 
 
 def test_fallo_al_limpiar_replicas_expone_la_restauracion_incompleta(
@@ -261,20 +261,95 @@ def test_fallo_al_limpiar_replicas_expone_la_restauracion_incompleta(
         **_BASE_DEPLOY,
     )
 
-    assert resultado.returncode != 0
+    assert resultado.returncode == 1
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
     assert resultado.stderr.count("ALERTA:") == 1
-    assert "old2" in resultado.stderr
-    assert "old1" in resultado.stderr
-    ids_backend = (host.fake / "backend_ids").read_text().split()
-    assert "old1" not in ids_backend
-    assert "old2" in ids_backend
-    assert all(
-        container_id.startswith("new")
-        for container_id in ids_backend
-        if container_id != "old2"
+    assert "injected rm failure for old2" in resultado.stderr
+    assert (
+        "replicas anteriores restauradas con Compose a v1 (2 replicas)"
+        in resultado.stderr
     )
+    ids_backend = (host.fake / "backend_ids").read_text().split()
+    assert ids_backend == ["restored-backend1-v1", "restored-backend2-v1"]
+    assert (host.fake / "stopped_ids").read_text().split() == []
+
+
+def test_fallo_de_compose_al_recrear_la_version_previa_deja_alerta_y_replicas_nuevas(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_RM_FAIL_ID="old2",
+        FAKE_RESTORE_UP_EXIT="1",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode == 1
+    assert "injected rm failure for old2" in resultado.stderr
+    assert "Compose no pudo restaurar backend a v1" in resultado.stderr
+    assert "las replicas nuevas quedan para preservar servicio" in resultado.stderr
+    assert resultado.stderr.count("ALERTA:") == 1
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    ids_backend = (host.fake / "backend_ids").read_text().split()
+    assert "old2" in ids_backend
+    assert any(container_id.endswith("-v2") for container_id in ids_backend)
+    assert (host.fake / "stopped_ids").read_text().split() == []
+
+
+def test_start_con_exito_pero_replica_aun_detendue_es_detectado_y_recreado(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_STOP_FAIL_ID="old2",
+        FAKE_START_STAYS_STOPPED_ID="old1",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode == 1
+    assert "injected stop failure for old2" in resultado.stderr
+    assert (
+        "replicas anteriores restauradas con Compose a v1 (2 replicas)"
+        in resultado.stderr
+    )
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.fake / "backend_ids").read_text().split() == [
+        "restored-backend1-v1",
+        "restored-backend2-v1",
+    ]
+    assert (host.fake / "stopped_ids").read_text().split() == []
+
+
+def test_el_frontend_expone_el_error_detallado_del_rollout(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        DEPLOY_SERVICES="frontend",
+        DEPLOY_AUTO_ROLLBACK="0",
+        FAKE_STOP_FAIL_ID="front-old1",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode == 1
+    assert resultado.stderr.count("ALERTA:") == 1
+    assert "injected stop failure for front-old1" in resultado.stderr
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.fake / "frontend_ids").read_text().split() == ["front-old1"]
     assert (host.fake / "stopped_ids").read_text().split() == []
 
 
@@ -292,7 +367,7 @@ def test_fallo_de_limpieza_de_replicas_nuevas_no_oculta_el_fallo_de_arranque(
         **_BASE_DEPLOY,
     )
 
-    assert resultado.returncode != 0
+    assert resultado.returncode == 1
     assert resultado.stderr.count("ALERTA:") == 1
     assert "no quedaron sanas" in resultado.stderr
     assert "new4-v2" in resultado.stderr
@@ -319,9 +394,9 @@ def test_rollback_manual_con_fallo_parcial_restaura_la_version_en_curso(
         **_BASE_DEPLOY,
     )
 
-    assert resultado.returncode != 0
+    assert resultado.returncode == 2
     assert resultado.stderr.count("ALERTA:") == 1
-    assert "old2" in resultado.stderr
+    assert "injected stop failure for old2" in resultado.stderr
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v2"
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
     assert (host.fake / "stopped_ids").read_text().split() == []
@@ -744,11 +819,12 @@ def test_un_frontend_nuevo_que_no_queda_sano_se_descarta_y_hace_rollback(
     )
 
     assert resultado.returncode == 1, resultado.stderr
-    # La alerta nombra la causa real, no la compuerta (revision del PR #188).
+    # La alerta conserva la fase y causa concreta, no la compuerta.
     assert (
-        "ALERTA: deploy v2: el frontend nuevo no quedo sano, rollback a v1"
+        "ALERTA: deploy v2: frontend: las replicas nuevas no quedaron sanas"
         in resultado.stderr
     )
+    assert "rollback a v1" in resultado.stderr
     assert "fallo la compuerta" not in resultado.stderr
     llamadas = host.llamadas()
     descarta = _indice(llamadas, r"docker rm -f front-new2-v2$")

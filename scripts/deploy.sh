@@ -426,6 +426,8 @@ servicio_gradual() {
   local viejas=() todas=() nuevas=() id
   mapfile -t viejas < <(docker compose ps -q "$servicio")
   local total=$((${#viejas[@]} + replicas))
+  local version_previa=""
+  version_previa="$(version_en_curso)"
   log "$servicio: ${#viejas[@]} replicas viejas, levanto $replicas nuevas"
 
   local fallo=0
@@ -477,7 +479,15 @@ servicio_gradual() {
           recuperacion="; no se pudieron limpiar todas las replicas nuevas y pueden quedar ambas versiones activas"
         fi
       else
-        recuperacion="; falló la restauración de replicas anteriores (${DEPLOY_ROLLOUT_RECOVERY_FAILURE}), las nuevas siguen activas para preservar servicio"
+        local detalle_restauracion="$DEPLOY_ROLLOUT_RECOVERY_FAILURE"
+        if [ -z "$version_previa" ]; then
+          recuperacion="; falló la restauración directa (${detalle_restauracion:-sin detalle}) y no se pudo identificar la versión previa; las replicas nuevas quedan para preservar servicio"
+        elif restaurar_servicio_con_compose "$servicio" "$version_previa" "${#viejas[@]}"; then
+          recuperacion="; replicas anteriores restauradas con Compose a $version_previa (${#viejas[@]} replicas) tras fallar la restauración directa: $detalle_restauracion"
+        else
+          local detalle_compose="$DEPLOY_ROLLOUT_RECOVERY_FAILURE"
+          recuperacion="; falló la restauración directa (${detalle_restauracion:-sin detalle}) y Compose (${detalle_compose:-sin detalle}); las replicas nuevas quedan para preservar servicio"
+        fi
       fi
       DEPLOY_ROLLOUT_FAILURE="$servicio: falló $fase_fallo$recuperacion"
       log "$DEPLOY_ROLLOUT_FAILURE"
@@ -505,10 +515,63 @@ restaurar_replicas() {
         log "restauración: no se pudo iniciar la replica anterior $id${salida_inicio:+: $salida_inicio}"
         DEPLOY_ROLLOUT_RECOVERY_FAILURE="${DEPLOY_ROLLOUT_RECOVERY_FAILURE:+$DEPLOY_ROLLOUT_RECOVERY_FAILURE; }no se pudo iniciar $id${salida_inicio:+: $salida_inicio}"
         fallo=1
+        continue
+      fi
+      estado="$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null)" || estado="desconocido"
+      if [ "$estado" != true ]; then
+        log "restauración: la replica anterior $id no quedó activa después de docker start"
+        DEPLOY_ROLLOUT_RECOVERY_FAILURE="${DEPLOY_ROLLOUT_RECOVERY_FAILURE:+$DEPLOY_ROLLOUT_RECOVERY_FAILURE; }$id no quedó activa después de docker start"
+        fallo=1
       fi
     fi
   done
   [ "$fallo" = 0 ]
+}
+
+# Si `docker rm` ya eliminó parte de las replicas viejas antes de fallar, los
+# IDs perdidos no se pueden iniciar. Reconciliar el servicio con Compose usando
+# la versión publicada en current recupera el número original de replicas.
+restaurar_servicio_con_compose() {
+  local servicio="$1" version="$2" replicas="$3" salida ids_salida imagen_esperada id estado imagen
+  local ids=()
+  if [ -z "$version" ] || [ "$replicas" -lt 1 ]; then
+    DEPLOY_ROLLOUT_RECOVERY_FAILURE="no hay versión previa o réplicas para restaurar con Compose"
+    return 1
+  fi
+  if ! salida="$(APP_VERSION="$version" docker compose up -d --no-deps --no-build --wait --wait-timeout "$DEPLOY_WAIT_TIMEOUT" --scale "$servicio=$replicas" "$servicio" 2>&1)"; then
+    DEPLOY_ROLLOUT_RECOVERY_FAILURE="Compose no pudo restaurar $servicio a $version (${salida:-sin detalle})"
+    return 1
+  fi
+  if ! ids_salida="$(APP_VERSION="$version" docker compose ps -q "$servicio" 2>&1)"; then
+    DEPLOY_ROLLOUT_RECOVERY_FAILURE="no se pudieron verificar las replicas de $servicio después de Compose (${ids_salida:-sin detalle})"
+    return 1
+  fi
+  while IFS= read -r id; do
+    [ -z "$id" ] || ids+=("$id")
+  done <<< "$ids_salida"
+  if [ "${#ids[@]}" -ne "$replicas" ]; then
+    DEPLOY_ROLLOUT_RECOVERY_FAILURE="Compose dejó ${#ids[@]} replicas de $servicio; se esperaban $replicas"
+    return 1
+  fi
+  if ! imagen_esperada="$(APP_VERSION="$version" docker compose config --images "$servicio" 2>&1)"; then
+    DEPLOY_ROLLOUT_RECOVERY_FAILURE="no se pudo consultar la imagen esperada de $servicio (${imagen_esperada:-sin detalle})"
+    return 1
+  fi
+  imagen_esperada="$(printf '%s\n' "$imagen_esperada" | head -n 1)"
+  for id in "${ids[@]}"; do
+    estado="$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null)" || estado="desconocido"
+    if [ "$estado" != true ]; then
+      DEPLOY_ROLLOUT_RECOVERY_FAILURE="la replica $id de $servicio no quedó activa después de Compose"
+      return 1
+    fi
+    imagen="$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null)" || imagen="desconocida"
+    if [ "$imagen" != "$imagen_esperada" ]; then
+      DEPLOY_ROLLOUT_RECOVERY_FAILURE="la replica $id de $servicio usa $imagen; se esperaba $imagen_esperada"
+      return 1
+    fi
+  done
+  DEPLOY_ROLLOUT_RECOVERY_FAILURE=""
+  return 0
 }
 
 backend_gradual() {
@@ -697,7 +760,7 @@ cmd_deploy() {
       fi
       ;;
     2) causa="el borde no recargo despues de renovar el frontend" ;;
-    *) causa="el frontend nuevo no quedo sano" ;;
+    *) causa="${DEPLOY_ROLLOUT_FAILURE:-el frontend nuevo no quedo sano}" ;;
   esac
 
   # En un redeploy, antes ya corria esta misma version: no hay estado al que

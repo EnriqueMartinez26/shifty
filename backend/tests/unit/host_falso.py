@@ -112,6 +112,18 @@ if [ "$1" = compose ]; then
     up)
       escala=$(printf '%s\n' "$*" | sed -n 's/.*--scale backend=\([0-9]*\).*/\1/p')
       if [ -n "$escala" ]; then
+        case " $* " in
+          *" --no-recreate "*) ;;
+          *)
+            [ "${FAKE_RESTORE_UP_EXIT:-0}" = 0 ] || exit "$FAKE_RESTORE_UP_EXIT"
+            : > "$ids_backend"
+            : > "$FAKE_DIR/stopped_ids"
+            n=0
+            while [ "$n" -lt "$escala" ]; do
+              n=$((n + 1)); echo "restored-backend$n-$APP_VERSION" >> "$ids_backend"
+            done
+            exit 0 ;;
+        esac
         actuales=$(grep -c . "$ids_backend" 2>/dev/null || true)
         n=${actuales:-0}
         while [ "$n" -lt "$escala" ]; do
@@ -124,6 +136,18 @@ if [ "$1" = compose ]; then
       # sano (las crea igual, como compose cuando --wait vence).
       escala=$(printf '%s\n' "$*" | sed -n 's/.*--scale frontend=\([0-9]*\).*/\1/p')
       if [ -n "$escala" ]; then
+        case " $* " in
+          *" --no-recreate "*) ;;
+          *)
+            [ "${FAKE_RESTORE_UP_EXIT:-0}" = 0 ] || exit "$FAKE_RESTORE_UP_EXIT"
+            : > "$ids_frontend"
+            : > "$FAKE_DIR/stopped_ids"
+            n=0
+            while [ "$n" -lt "$escala" ]; do
+              n=$((n + 1)); echo "restored-frontend$n-$APP_VERSION" >> "$ids_frontend"
+            done
+            exit 0 ;;
+        esac
         actuales=$(grep -c . "$ids_frontend" 2>/dev/null || true)
         n=${actuales:-0}
         while [ "$n" -lt "$escala" ]; do
@@ -192,6 +216,7 @@ case "$1" in
         fallo=1
         continue
       fi
+      [ "$id" != "${FAKE_START_STAYS_STOPPED_ID:-}" ] || continue
       [ -f "$FAKE_DIR/stopped_ids" ] || continue
       grep -v -x "$id" "$FAKE_DIR/stopped_ids" > "$FAKE_DIR/stopped_ids.tmp" || true
       mv "$FAKE_DIR/stopped_ids.tmp" "$FAKE_DIR/stopped_ids"
@@ -224,10 +249,18 @@ case "$1" in
         fi
         continue
       fi
+      case "$id" in
+        *-v*) version="${id##*-}" ;;
+        *) version="${FAKE_RUNNING_VERSION:-}" ;;
+      esac
+      case "$id" in
+        *frontend*) servicio=frontend ;;
+        *) servicio=backend ;;
+      esac
       # Servicio por convencion de nombre: shifty-<servicio>-<n>.
       svc="${id%-[0-9]*}"; svc="${svc#shifty-}"
       case "$formato" in
-        *Config.Image*) echo "ghcr.io/x/shifty-backend:${FAKE_RUNNING_VERSION:-}" ;;
+        *Config.Image*) echo "ghcr.io/x/shifty-$servicio:$version" ;;
         *compose.service*) echo "/$id $svc" ;;
         *Health*) echo "/$id ${FAKE_HEALTH:-healthy}" ;;
         *.Image*) echo "${FAKE_RUNNING_IMAGE_ID:-sha256:igual}" ;;
@@ -240,7 +273,10 @@ case "$1" in
     shift
     for id in "$@"; do
       [ "$id" = -f ] && continue
-      [ "$id" != "${FAKE_RM_FAIL_ID:-}" ] || exit 1
+      if [ "$id" = "${FAKE_RM_FAIL_ID:-}" ]; then
+        echo "injected rm failure for $id" >&2
+        exit 1
+      fi
       for ids in "$ids_backend" "$ids_frontend"; do
         [ -f "$ids" ] || continue
         grep -v -x "$id" "$ids" > "$ids.tmp" 2>/dev/null || true
