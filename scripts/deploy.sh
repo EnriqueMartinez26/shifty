@@ -719,6 +719,8 @@ compuerta() {
 # pull + backend + resto + reload + compuerta, sin migrar.
 desplegar_version() {
   local version="$1" etiqueta="$2"
+  DEPLOY_MARKER_FAILURE=""
+  DEPLOY_ROLLOUT_FAILURE=""
   export APP_VERSION="$version"
   # shellcheck disable=SC2086
   docker compose pull $DEPLOY_SERVICES || log "$etiqueta: pull fallo; sigo solo si las imagenes de $version estan locales"
@@ -750,7 +752,7 @@ cmd_rollback() {
     return 0
   fi
   [ "$codigo" = 2 ] && return 2
-  local motivo="${DEPLOY_MARKER_FAILURE:-falló el rollout o la compuerta del rollback}"
+  local motivo="${DEPLOY_MARKER_FAILURE:-${DEPLOY_ROLLOUT_FAILURE:-falló el rollout o la compuerta del rollback}}"
   alert "deploy: el ROLLBACK a $anterior no pudo completarse" \
     "Motivo: $motivo. Intervenir a mano: docker compose ps; docker compose logs --tail 200 backend nginx"
   return 2

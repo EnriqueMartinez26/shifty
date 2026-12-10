@@ -1551,6 +1551,33 @@ def test_fallo_publicando_current_intenta_rollback_y_conserva_marcadores(
     )
 
 
+def test_fallo_del_rollback_reporta_su_propio_error_tras_fallo_de_current(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_MV_FAIL_MARKER="current",
+        FAKE_MV_FAIL_ONCE="1",
+        FAKE_STOP_FAIL_ID="new4-v2",
+        FAKE_RUNNING_VERSION="v1",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode == 2
+    assert resultado.stderr.count("ALERTA:") == 2
+    assert "injected marker mv failure for current" in resultado.stderr
+    assert "ROLLBACK a v1 no pudo completarse" in resultado.stderr
+    ultima_alerta = resultado.stderr.rsplit("ALERTA:", 1)[1]
+    assert "injected stop failure for new4-v2" in ultima_alerta
+    assert "no se pudo reemplazar el marcador current" not in ultima_alerta
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+
+
 @pytest.mark.parametrize(
     "cuerpo",
     [
