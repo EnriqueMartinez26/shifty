@@ -604,7 +604,7 @@ describir_estado_servicio() {
     estado="$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null)" || estado=desconocido
     imagen="$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null)" || imagen=desconocida
     salud="$(docker inspect -f '{{.State.Health.Status}}' "$id" 2>/dev/null)" || salud="no disponible"
-    detalles+=("$id[running=$estado,image=$imagen,health=$salud]")
+    detalles+=("${id}[running=$estado,image=$imagen,health=$salud]")
   done
   printf '%s' "${detalles[*]:-sin contenedores listados}"
 }
