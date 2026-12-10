@@ -161,6 +161,29 @@ version_de_replicas() {
   printf '%s\n' "$version"
 }
 
+# Publica cada marcador mediante rename en el mismo filesystem. Si falla el
+# temporal o mv, el contenido previo del archivo de estado queda intacto.
+publicar_marcador() {
+  local nombre="$1" valor="$2" temporal destino
+  DEPLOY_MARKER_FAILURE=""
+  destino="$estado_dir/$nombre"
+  if ! temporal="$(mktemp "$estado_dir/.${nombre}.XXXXXX")"; then
+    DEPLOY_MARKER_FAILURE="no se pudo crear el temporal para $nombre"
+    return 1
+  fi
+  if ! printf '%s\n' "$valor" >"$temporal"; then
+    rm -f -- "$temporal"
+    DEPLOY_MARKER_FAILURE="no se pudo escribir el temporal para $nombre"
+    return 1
+  fi
+  if ! mv -f "$temporal" "$destino"; then
+    rm -f -- "$temporal"
+    DEPLOY_MARKER_FAILURE="no se pudo reemplazar el marcador $nombre"
+    return 1
+  fi
+  return 0
+}
+
 version_mayor_o_igual() {
   [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n 1)" = "$2" ]
 }
@@ -708,7 +731,10 @@ desplegar_version() {
   frontend_gradual || return 1
   resto_de_la_app || return 1
   recargar_nginx || return 1
-  printf '%s\n' "$version" >"$estado_dir/current"
+  if ! publicar_marcador current "$version"; then
+    log "$etiqueta: $DEPLOY_MARKER_FAILURE; el marcador anterior queda intacto"
+    return 1
+  fi
   compuerta
 }
 
@@ -724,8 +750,9 @@ cmd_rollback() {
     return 0
   fi
   [ "$codigo" = 2 ] && return 2
-  alert "deploy: el ROLLBACK a $anterior tambien fallo la compuerta" \
-    "Intervenir a mano: docker compose ps; docker compose logs --tail 200 backend nginx"
+  local motivo="${DEPLOY_MARKER_FAILURE:-falló el rollout o la compuerta del rollback}"
+  alert "deploy: el ROLLBACK a $anterior no pudo completarse" \
+    "Motivo: $motivo. Intervenir a mano: docker compose ps; docker compose logs --tail 200 backend nginx"
   return 2
 }
 
@@ -744,7 +771,7 @@ cmd_deploy() {
     redeploy=1
     log "deploy: redeploy de la misma version $nueva; previous sigue en $(head -n 1 "$estado_dir/previous" 2>/dev/null || echo '(ninguna)')"
   elif [ -n "$anterior" ]; then
-    printf '%s\n' "$anterior" >"$estado_dir/previous"
+    publicar_marcador previous "$anterior" || die "deploy: $DEPLOY_MARKER_FAILURE; no se modificaron los servicios"
   fi
   log "deploy: ${anterior:-(sin version previa)} -> $nueva"
 
@@ -766,9 +793,13 @@ cmd_deploy() {
   frontend_gradual || codigo_front=$?
   case "$codigo_front" in
     0)
-      if resto_de_la_app && recargar_nginx && printf '%s\n' "$nueva" >"$estado_dir/current" && compuerta; then
-        log "deploy: ok, corre $nueva"
-        return 0
+      if resto_de_la_app && recargar_nginx; then
+        if ! publicar_marcador current "$nueva"; then
+          causa="$DEPLOY_MARKER_FAILURE; la versión nueva ya quedó aplicada y se intentará rollback"
+        elif compuerta; then
+          log "deploy: ok, corre $nueva"
+          return 0
+        fi
       fi
       ;;
     2) causa="el borde no recargo despues de renovar el frontend" ;;

@@ -1497,6 +1497,60 @@ def test_mas_corridas_que_las_de_una_pagina_frena(host: Host) -> None:
     assert not _hay(host.llamadas(), r"compose (pull|run|up)")
 
 
+def test_fallo_publicando_previous_no_trunca_el_marcador_ni_inicia_deploy(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+    (host.repo / ".deploy" / "previous").write_text("v0\n", encoding="utf-8")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_MV_FAIL_MARKER="previous",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode == 1
+    assert "injected marker mv failure for previous" in resultado.stderr
+    assert "no se modificaron los servicios" in resultado.stderr
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v0"
+    assert not list((host.repo / ".deploy").glob(".previous.*"))
+    assert not _hay(host.llamadas(), r"compose (pull|run|up)")
+
+
+def test_fallo_publicando_current_intenta_rollback_y_conserva_marcadores(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_MV_FAIL_MARKER="current",
+        FAKE_MV_FAIL_ONCE="1",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode == 1
+    assert resultado.stderr.count("ALERTA:") == 1
+    assert "injected marker mv failure for current" in resultado.stderr
+    assert "rollback a v1" in resultado.stderr
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert not list((host.repo / ".deploy").glob(".current.*"))
+    assert all(
+        container_id.endswith("-v1")
+        for container_id in (host.fake / "backend_ids").read_text().split()
+    )
+    assert all(
+        container_id.endswith("-v1")
+        for container_id in (host.fake / "frontend_ids").read_text().split()
+    )
+
+
 @pytest.mark.parametrize(
     "cuerpo",
     [

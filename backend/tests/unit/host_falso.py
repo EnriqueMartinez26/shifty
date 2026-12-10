@@ -496,6 +496,29 @@ fi
 exec "$FAKE_DATE_REAL" "$@"
 """
 
+# mv puede fallar solo al reemplazar un marcador, para verificar que el
+# temporal no trunca `.deploy/current` o `.deploy/previous`.
+_MV = r"""#!/bin/sh
+for ultimo in "$@"; do :; done
+if [ -n "${FAKE_MV_FAIL_MARKER:-}" ]; then
+  case "$ultimo" in
+    */.deploy/"$FAKE_MV_FAIL_MARKER")
+      if [ "${FAKE_MV_FAIL_ONCE:-0}" = 1 ]; then
+        centinela="$FAKE_DIR/mv_fail_once_$FAKE_MV_FAIL_MARKER"
+        if [ ! -e "$centinela" ]; then
+          : > "$centinela"
+          echo "injected marker mv failure for $FAKE_MV_FAIL_MARKER" >&2
+          exit 1
+        fi
+      else
+        echo "injected marker mv failure for $FAKE_MV_FAIL_MARKER" >&2
+        exit 1
+      fi ;;
+  esac
+fi
+exec "$FAKE_MV_REAL" "$@"
+"""
+
 
 def con_hora_utc(host: Host) -> None:
     """Pone un `date` falso delante del PATH del host: cada corrida elige la
@@ -904,7 +927,10 @@ def crear_host(tmp_path: Path) -> Host:
     # System32, donde `find` es otro programa.
     herramientas = str(Path(BASH).parent)
     sleep_real = shutil.which("sleep", path=herramientas) or shutil.which("sleep")
+    mv_real = shutil.which("mv", path=herramientas) or shutil.which("mv")
     assert sleep_real, "hace falta el sleep de coreutils"
+    assert mv_real, "hace falta mv"
+    _ejecutable(bin_dir / "mv", _MV)
     rutas = [str(bin_dir), herramientas, os.environ.get("PATH", "")]
     # Git Bash no trae flock (util-linux) y sin flock el guard no reinicia
     # (modo observacion, revision del 2026-11-15). En Windows, al final del
@@ -934,6 +960,7 @@ def crear_host(tmp_path: Path) -> Host:
         "HARDENING_SSHD_CONFIG": (fake / "sshd_config").as_posix(),
         "GUARD_LOADAVG_FILE": (fake / "loadavg").as_posix(),
         "FAKE_SLEEP_REAL": Path(sleep_real).as_posix(),
+        "FAKE_MV_REAL": Path(mv_real).as_posix(),
     }
     for variable in (
         "APP_VERSION",
@@ -945,6 +972,8 @@ def crear_host(tmp_path: Path) -> Host:
         "ALERT_STATELESS_EVERY_HOURS",
         "COMPOSE_FILE",
         "DEPLOY_SKIP_QUALITY_CHECK",
+        "FAKE_MV_FAIL_MARKER",
+        "FAKE_MV_FAIL_ONCE",
     ):
         env.pop(variable, None)
     return Host(tmp_path, fake, repo, state, backups, env)
