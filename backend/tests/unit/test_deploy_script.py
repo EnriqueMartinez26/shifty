@@ -210,22 +210,26 @@ def test_fallo_parcial_al_detener_replicas_restaura_el_servicio_anterior(
         "deploy",
         APP_VERSION="v2",
         FAKE_STOP_FAIL_ID="old2",
+        FAKE_RUNNING_VERSION="v1",
         **_BASE_DEPLOY,
     )
 
     assert resultado.returncode == 1
     llamadas = host.llamadas()
-    assert _hay(llamadas, r"docker start old1$")
-    assert not _hay(llamadas, r"docker start old2$")
-    assert _hay(llamadas, r"docker rm -f .*new.*-v2")
+    assert _hay(llamadas, r"compose up .*--scale backend=2 backend$")
+    assert "sanas y verificadas" in resultado.stderr
     assert (host.fake / "stopped_ids").read_text().split() == []
+    assert (host.fake / "backend_ids").read_text().split() == [
+        "restored-backend1-v1",
+        "restored-backend2-v1",
+    ]
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
     assert resultado.stderr.count("ALERTA:") == 1
     assert "injected stop failure for old2" in resultado.stderr
 
 
-def test_fallo_de_restauracion_conserva_el_error_original_y_alerta_una_vez(
+def test_fallo_parcial_de_compose_reporta_el_estado_observado(
     host: Host,
 ) -> None:
     _preparar_deploy(host, actual="v1")
@@ -235,7 +239,8 @@ def test_fallo_de_restauracion_conserva_el_error_original_y_alerta_una_vez(
         "deploy",
         APP_VERSION="v2",
         FAKE_STOP_FAIL_ID="old2",
-        FAKE_START_FAIL_ID="old1",
+        FAKE_RESTORE_UP_PARTIAL="1",
+        FAKE_RUNNING_VERSION="v1",
         **_BASE_DEPLOY,
     )
 
@@ -243,9 +248,14 @@ def test_fallo_de_restauracion_conserva_el_error_original_y_alerta_una_vez(
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
     assert resultado.stderr.count("ALERTA:") == 1
-    mensaje = resultado.stderr
-    assert "injected stop failure for old2" in mensaje
-    assert "injected start failure for old1" in mensaje
+    assert "injected stop failure for old2" in resultado.stderr
+    assert "Compose no pudo restaurar backend a v1" in resultado.stderr
+    assert (
+        "estado observado: restored-backend1-v1[running=true,"
+        "image=ghcr.io/x/shifty-backend:v1,health=healthy]" in resultado.stderr
+    )
+    assert "las replicas nuevas quedan" not in resultado.stderr
+    assert (host.fake / "backend_ids").read_text().split() == ["restored-backend1-v1"]
 
 
 def test_fallo_al_limpiar_replicas_expone_la_restauracion_incompleta(
@@ -258,6 +268,7 @@ def test_fallo_al_limpiar_replicas_expone_la_restauracion_incompleta(
         "deploy",
         APP_VERSION="v2",
         FAKE_RM_FAIL_ID="old2",
+        FAKE_RUNNING_VERSION="v1",
         **_BASE_DEPLOY,
     )
 
@@ -275,7 +286,7 @@ def test_fallo_al_limpiar_replicas_expone_la_restauracion_incompleta(
     assert (host.fake / "stopped_ids").read_text().split() == []
 
 
-def test_fallo_de_compose_al_recrear_la_version_previa_deja_alerta_y_replicas_nuevas(
+def test_fallo_de_compose_tras_borrado_parcial_reporta_replicas_reales(
     host: Host,
 ) -> None:
     _preparar_deploy(host, actual="v1")
@@ -286,23 +297,26 @@ def test_fallo_de_compose_al_recrear_la_version_previa_deja_alerta_y_replicas_nu
         APP_VERSION="v2",
         FAKE_RM_FAIL_ID="old2",
         FAKE_RESTORE_UP_EXIT="1",
+        FAKE_RUNNING_VERSION="v1",
         **_BASE_DEPLOY,
     )
 
     assert resultado.returncode == 1
     assert "injected rm failure for old2" in resultado.stderr
     assert "Compose no pudo restaurar backend a v1" in resultado.stderr
-    assert "las replicas nuevas quedan para preservar servicio" in resultado.stderr
+    assert "estado observado:" in resultado.stderr
+    assert "old2[running=false" in resultado.stderr
+    assert "new3-v2[running=true" in resultado.stderr
+    assert "las replicas nuevas quedan" not in resultado.stderr
     assert resultado.stderr.count("ALERTA:") == 1
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
     ids_backend = (host.fake / "backend_ids").read_text().split()
     assert "old2" in ids_backend
     assert any(container_id.endswith("-v2") for container_id in ids_backend)
-    assert (host.fake / "stopped_ids").read_text().split() == []
 
 
-def test_start_con_exito_pero_replica_aun_detendue_es_detectado_y_recreado(
+def test_replicas_no_sanas_no_se_declaran_restauradas(
     host: Host,
 ) -> None:
     _preparar_deploy(host, actual="v1")
@@ -311,17 +325,16 @@ def test_start_con_exito_pero_replica_aun_detendue_es_detectado_y_recreado(
         "deploy.sh",
         "deploy",
         APP_VERSION="v2",
-        FAKE_STOP_FAIL_ID="old2",
-        FAKE_START_STAYS_STOPPED_ID="old1",
+        FAKE_RM_FAIL_ID="old2",
+        FAKE_HEALTH="unhealthy",
+        FAKE_RUNNING_VERSION="v1",
         **_BASE_DEPLOY,
     )
 
     assert resultado.returncode == 1
-    assert "injected stop failure for old2" in resultado.stderr
-    assert (
-        "replicas anteriores restauradas con Compose a v1 (2 replicas)"
-        in resultado.stderr
-    )
+    assert "injected rm failure for old2" in resultado.stderr
+    assert "health=unhealthy" in resultado.stderr
+    assert "sanas y verificadas" not in resultado.stderr
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
     assert (host.fake / "backend_ids").read_text().split() == [
         "restored-backend1-v1",
@@ -342,6 +355,7 @@ def test_el_frontend_expone_el_error_detallado_del_rollout(
         DEPLOY_SERVICES="frontend",
         DEPLOY_AUTO_ROLLBACK="0",
         FAKE_STOP_FAIL_ID="front-old1",
+        FAKE_RUNNING_VERSION="v1",
         **_BASE_DEPLOY,
     )
 
@@ -349,8 +363,41 @@ def test_el_frontend_expone_el_error_detallado_del_rollout(
     assert resultado.stderr.count("ALERTA:") == 1
     assert "injected stop failure for front-old1" in resultado.stderr
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
-    assert (host.fake / "frontend_ids").read_text().split() == ["front-old1"]
+    assert (host.fake / "frontend_ids").read_text().split() == ["restored-frontend1-v1"]
     assert (host.fake / "stopped_ids").read_text().split() == []
+
+
+def test_primer_deploy_sin_marcador_restauracion_usa_la_imagen_previa_del_frontend(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+    (host.repo / ".deploy" / "current").unlink()
+    (host.repo / ".deploy" / "previous").unlink(missing_ok=True)
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        DEPLOY_SERVICES="backend frontend",
+        DEPLOY_AUTO_ROLLBACK="0",
+        FAKE_RM_FAIL_ID="front-old1",
+        FAKE_RUNNING_VERSION="v1",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode == 1
+    assert "injected rm failure for front-old1" in resultado.stderr
+    assert (
+        "replicas anteriores restauradas con Compose a v1 (1 replicas)"
+        in resultado.stderr
+    )
+    assert not (host.repo / ".deploy" / "current").exists()
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert (host.fake / "frontend_ids").read_text().split() == ["restored-frontend1-v1"]
+    assert all(
+        container_id.endswith("-v2")
+        for container_id in (host.fake / "backend_ids").read_text().split()
+    )
 
 
 def test_fallo_de_limpieza_de_replicas_nuevas_no_oculta_el_fallo_de_arranque(
@@ -391,6 +438,7 @@ def test_rollback_manual_con_fallo_parcial_restaura_la_version_en_curso(
         "deploy.sh",
         "rollback",
         FAKE_STOP_FAIL_ID="old2",
+        FAKE_RUNNING_VERSION="v2",
         **_BASE_DEPLOY,
     )
 

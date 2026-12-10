@@ -115,6 +115,12 @@ if [ "$1" = compose ]; then
         case " $* " in
           *" --no-recreate "*) ;;
           *)
+            if [ "${FAKE_RESTORE_UP_PARTIAL:-0}" = 1 ]; then
+              : > "$ids_backend"
+              echo "restored-backend1-$APP_VERSION" >> "$ids_backend"
+              : > "$FAKE_DIR/stopped_ids"
+              exit 1
+            fi
             [ "${FAKE_RESTORE_UP_EXIT:-0}" = 0 ] || exit "$FAKE_RESTORE_UP_EXIT"
             : > "$ids_backend"
             : > "$FAKE_DIR/stopped_ids"
@@ -139,6 +145,12 @@ if [ "$1" = compose ]; then
         case " $* " in
           *" --no-recreate "*) ;;
           *)
+            if [ "${FAKE_RESTORE_UP_PARTIAL:-0}" = 1 ]; then
+              : > "$ids_frontend"
+              echo "restored-frontend1-$APP_VERSION" >> "$ids_frontend"
+              : > "$FAKE_DIR/stopped_ids"
+              exit 1
+            fi
             [ "${FAKE_RESTORE_UP_EXIT:-0}" = 0 ] || exit "$FAKE_RESTORE_UP_EXIT"
             : > "$ids_frontend"
             : > "$FAKE_DIR/stopped_ids"
@@ -216,7 +228,6 @@ case "$1" in
         fallo=1
         continue
       fi
-      [ "$id" != "${FAKE_START_STAYS_STOPPED_ID:-}" ] || continue
       [ -f "$FAKE_DIR/stopped_ids" ] || continue
       grep -v -x "$id" "$FAKE_DIR/stopped_ids" > "$FAKE_DIR/stopped_ids.tmp" || true
       mv "$FAKE_DIR/stopped_ids.tmp" "$FAKE_DIR/stopped_ids"
@@ -261,6 +272,7 @@ case "$1" in
       svc="${id%-[0-9]*}"; svc="${svc#shifty-}"
       case "$formato" in
         *Config.Image*) echo "ghcr.io/x/shifty-$servicio:$version" ;;
+        "{{.State.Health.Status}}") echo "${FAKE_HEALTH:-healthy}" ;;
         *compose.service*) echo "/$id $svc" ;;
         *Health*) echo "/$id ${FAKE_HEALTH:-healthy}" ;;
         *.Image*) echo "${FAKE_RUNNING_IMAGE_ID:-sha256:igual}" ;;
