@@ -652,9 +652,12 @@ def test_un_deploy_en_curso_frena_otro(host: Host) -> None:
 def test_concurrent_deploy_does_not_mutate_while_first_holds_lock(host: Host) -> None:
     _con_previous(host, actual="v1", previa="v0")
     state = host.repo / ".deploy"
-    markers_before = {name: (state / name).read_bytes() for name in ("current", "previous")}
+    markers_before = {
+        name: (state / name).read_bytes() for name in ("current", "previous")
+    }
     containers_before = {
-        name: (host.fake / name).read_bytes() for name in ("backend_ids", "frontend_ids")
+        name: (host.fake / name).read_bytes()
+        for name in ("backend_ids", "frontend_ids")
     }
     ready = host.fake / "deploy_lock_ready"
     release = host.fake / "release_first_deploy"
@@ -673,7 +676,9 @@ def test_concurrent_deploy_does_not_mutate_while_first_holds_lock(host: Host) ->
     )
     try:
         deadline = time.monotonic() + 10
-        while not ready.exists() and first.poll() is None and time.monotonic() < deadline:
+        while (
+            not ready.exists() and first.poll() is None and time.monotonic() < deadline
+        ):
             time.sleep(0.05)
         if not ready.exists():
             if first.poll() is None:
@@ -692,11 +697,15 @@ def test_concurrent_deploy_does_not_mutate_while_first_holds_lock(host: Host) ->
         assert "lock" in second.stderr
         assert "ALERTA:" not in second.stderr
         assert (host.fake / "calls").read_bytes() == calls_while_held
-        assert {name: (state / name).read_bytes() for name in markers_before} == markers_before
+        assert {
+            name: (state / name).read_bytes() for name in markers_before
+        } == markers_before
         assert {
             name: (host.fake / name).read_bytes() for name in containers_before
         } == containers_before
-        assert (state / "lock").is_dir(), "second deploy removed the first deploy's lock"
+        assert (state / "lock").is_dir(), (
+            "second deploy removed the first deploy's lock"
+        )
         assert not _hay(host.llamadas(), r"purge_expired_data|retention")
     finally:
         release.touch()
@@ -761,7 +770,10 @@ def test_partial_old_replica_cleanup_with_mixed_images_escalates_without_guessin
     assert "image_id=sha256:igual" in resultado.stderr
     assert "new" in resultado.stderr and "-v2[running=true" in resultado.stderr
     assert "no se eligio un tag automaticamente" in resultado.stderr
-    assert "escalar" in resultado.stderr.lower() and "operativa" in resultado.stderr.lower()
+    assert (
+        "escalar" in resultado.stderr.lower()
+        and "operativa" in resultado.stderr.lower()
+    )
     assert "Marcadores: current=v1; previous=v1" in resultado.stderr
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
@@ -770,7 +782,14 @@ def test_partial_old_replica_cleanup_with_mixed_images_escalates_without_guessin
     assert "old2-v3" in actual
     assert any(container.endswith("-v2") for container in actual)
     assert not _hay(host.llamadas(), r"purge_expired_data|retention")
-    assert len(re.findall(r"docker compose up .*--scale backend=", "\n".join(host.llamadas()))) == 1
+    assert (
+        len(
+            re.findall(
+                r"docker compose up .*--scale backend=", "\n".join(host.llamadas())
+            )
+        )
+        == 1
+    )
 
 
 def test_failed_rollout_with_ambiguous_previous_state_reports_and_escalates(
@@ -797,10 +816,20 @@ def test_failed_rollout_with_ambiguous_previous_state_reports_and_escalates(
     assert "old2-v3[running=true,image=ghcr.io/x/shifty-backend:v3" in resultado.stderr
     assert "image_id=sha256:igual" in resultado.stderr
     assert "escalar" in resultado.stderr.lower()
-    assert backend_ids.read_text(encoding="utf-8").splitlines() == ["old1-v1", "old2-v3"]
+    assert backend_ids.read_text(encoding="utf-8").splitlines() == [
+        "old1-v1",
+        "old2-v3",
+    ]
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
-    assert len(re.findall(r"docker compose up .*--scale backend=", "\n".join(host.llamadas()))) == 1
+    assert (
+        len(
+            re.findall(
+                r"docker compose up .*--scale backend=", "\n".join(host.llamadas())
+            )
+        )
+        == 1
+    )
     assert not _hay(host.llamadas(), r"purge_expired_data|retention")
 
 
@@ -823,7 +852,14 @@ def test_previous_tag_drift_is_detected_before_compose_restore(host: Host) -> No
     assert "el tag ghcr.io/x/shifty-backend:v1 ahora apunta" in resultado.stderr
     assert "estado observado:" in resultado.stderr
     assert "escalar" in resultado.stderr.lower()
-    assert len(re.findall(r"docker compose up .*--scale backend=", "\n".join(host.llamadas()))) == 1
+    assert (
+        len(
+            re.findall(
+                r"docker compose up .*--scale backend=", "\n".join(host.llamadas())
+            )
+        )
+        == 1
+    )
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
     assert not _hay(host.llamadas(), r"purge_expired_data|retention")
@@ -847,7 +883,9 @@ def test_failed_new_replica_cleanup_restores_verified_previous_and_checks_state(
     assert resultado.returncode != 0, resultado.stderr
     assert resultado.stderr.count("ALERTA:") == 1, resultado.stderr
     assert "injected rm failure after removing new3-v2" in resultado.stderr
-    assert "replicas previas restauradas con Compose a v1 (2 replicas)" in resultado.stderr
+    assert (
+        "replicas previas restauradas con Compose a v1 (2 replicas)" in resultado.stderr
+    )
     assert (host.fake / "backend_ids").read_text(encoding="utf-8").splitlines() == [
         "restored-backend1-v1",
         "restored-backend2-v1",
@@ -862,9 +900,12 @@ def test_manual_rollback_preflight_failure_emits_terminal_alert_without_mutation
 ) -> None:
     _con_previous(host, actual="v2", previa="v1")
     state = host.repo / ".deploy"
-    markers_before = {name: (state / name).read_bytes() for name in ("current", "previous")}
+    markers_before = {
+        name: (state / name).read_bytes() for name in ("current", "previous")
+    }
     containers_before = {
-        name: (host.fake / name).read_bytes() for name in ("backend_ids", "frontend_ids")
+        name: (host.fake / name).read_bytes()
+        for name in ("backend_ids", "frontend_ids")
     }
 
     resultado = host.correr(
@@ -878,8 +919,12 @@ def test_manual_rollback_preflight_failure_emits_terminal_alert_without_mutation
     assert "preflight" in alerts[0].lower()
     assert "current=v2; previous=v1" in alerts[0]
     assert "Estado observado:" in alerts[0]
-    assert {name: (state / name).read_bytes() for name in markers_before} == markers_before
-    assert {name: (host.fake / name).read_bytes() for name in containers_before} == containers_before
+    assert {
+        name: (state / name).read_bytes() for name in markers_before
+    } == markers_before
+    assert {
+        name: (host.fake / name).read_bytes() for name in containers_before
+    } == containers_before
     assert not _hay(host.llamadas(), r"compose (pull|run|up)")
     assert not _hay(host.llamadas(), r"purge_expired_data|retention")
     assert not (state / "lock").exists()
@@ -1158,7 +1203,9 @@ def test_auto_rollback_sin_imagen_previa_alerta_y_conserva_estado_observado(
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v2"
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
     backend_ids = (host.fake / "backend_ids").read_text().splitlines()
-    assert len(backend_ids) == 2 and all(container.endswith("-v2") for container in backend_ids)
+    assert len(backend_ids) == 2 and all(
+        container.endswith("-v2") for container in backend_ids
+    )
     assert not _hay(host.llamadas(), r"purge_expired_data|retention")
 
 
