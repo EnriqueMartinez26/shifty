@@ -11,13 +11,20 @@ rollback sin migrar.
 from __future__ import annotations
 
 import os
+import json
 import re
+import shutil
+import subprocess
 import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
 from tests.unit.host_falso import (
+    BASH,
     REPO_ROOT,
     Host,
     _backup_fresco,
@@ -217,7 +224,7 @@ def test_fallo_parcial_al_detener_replicas_restaura_el_servicio_anterior(
     assert resultado.returncode == 1
     llamadas = host.llamadas()
     assert _hay(llamadas, r"compose up .*--scale backend=2 backend$")
-    assert "sanas y verificadas" in resultado.stderr
+    assert "imagen e identidad local verificadas y sanas" in resultado.stderr
     assert (host.fake / "stopped_ids").read_text().split() == []
     assert (host.fake / "backend_ids").read_text().split() == [
         "restored-backend1-v1",
@@ -227,6 +234,7 @@ def test_fallo_parcial_al_detener_replicas_restaura_el_servicio_anterior(
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
     assert resultado.stderr.count("ALERTA:") == 1
     assert "injected stop failure for old2" in resultado.stderr
+    assert "Marcadores: current=v1; previous=v1" in resultado.stderr
 
 
 def test_fallo_parcial_de_compose_reporta_el_estado_observado(
@@ -252,7 +260,8 @@ def test_fallo_parcial_de_compose_reporta_el_estado_observado(
     assert "Compose no pudo restaurar backend a v1" in resultado.stderr
     assert (
         "estado observado: restored-backend1-v1[running=true,"
-        "image=ghcr.io/x/shifty-backend:v1,health=healthy]" in resultado.stderr
+        "image=ghcr.io/x/shifty-backend:v1,image_id=sha256:igual,health=healthy]"
+        in resultado.stderr
     )
     assert "las replicas nuevas quedan" not in resultado.stderr
     assert (host.fake / "backend_ids").read_text().split() == ["restored-backend1-v1"]
@@ -450,6 +459,36 @@ def test_rollback_manual_con_fallo_parcial_restaura_la_version_en_curso(
     assert (host.fake / "stopped_ids").read_text().split() == []
 
 
+def test_manual_rollback_post_mutation_failure_reports_restored_observed_state(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v2")
+    (host.repo / ".deploy" / "previous").write_text("v1\n", encoding="utf-8")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "rollback",
+        FAKE_RM_FAIL_AFTER_ID="old1",
+        FAKE_RUNNING_VERSION="v2",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode == 2, resultado.stderr
+    assert resultado.stderr.count("ALERTA:") == 1
+    assert "Origen: rollback manual" in resultado.stderr
+    assert "injected rm failure after removing old1" in resultado.stderr
+    assert "restauradas con Compose a v2 (2 replicas)" in resultado.stderr
+    assert "Marcadores: current=v2; previous=v1" in resultado.stderr
+    assert "Estado observado:" in resultado.stderr
+    assert (host.fake / "backend_ids").read_text().splitlines() == [
+        "restored-backend1-v2",
+        "restored-backend2-v2",
+    ]
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v2"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert not _hay(host.llamadas(), r"purge_expired_data|retention")
+
+
 def test_compuerta_fallida_vuelve_a_la_version_anterior_sin_migrar(
     host: Host,
 ) -> None:
@@ -608,6 +647,320 @@ def test_un_deploy_en_curso_frena_otro(host: Host) -> None:
     assert resultado.returncode != 0
     assert "lock" in resultado.stderr
     assert (host.repo / ".deploy" / "lock").exists(), "borro el lock de otro deploy"
+
+
+def test_concurrent_deploy_does_not_mutate_while_first_holds_lock(host: Host) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+    state = host.repo / ".deploy"
+    markers_before = {name: (state / name).read_bytes() for name in ("current", "previous")}
+    containers_before = {
+        name: (host.fake / name).read_bytes() for name in ("backend_ids", "frontend_ids")
+    }
+    ready = host.fake / "deploy_lock_ready"
+    release = host.fake / "release_first_deploy"
+    first = subprocess.Popen(
+        [str(BASH), str(REPO_ROOT / "scripts" / "deploy.sh"), "deploy"],
+        cwd=host.repo,
+        env={
+            **host.env,
+            **_BASE_DEPLOY,
+            "APP_VERSION": "v2",
+            "FAKE_BLOCK_CONFIG": "1",
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not ready.exists() and first.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if not ready.exists():
+            if first.poll() is None:
+                first.terminate()
+            stdout, stderr = first.communicate(timeout=10)
+            raise AssertionError(
+                "first deploy did not reach the post-lock preflight barrier; "
+                f"exit={first.returncode}; stdout={stdout}; stderr={stderr}"
+            )
+        assert (state / "lock").is_dir()
+        calls_while_held = (host.fake / "calls").read_bytes()
+
+        second = host.correr("deploy.sh", "deploy", APP_VERSION="v3", **_BASE_DEPLOY)
+
+        assert second.returncode != 0, second.stderr
+        assert "lock" in second.stderr
+        assert "ALERTA:" not in second.stderr
+        assert (host.fake / "calls").read_bytes() == calls_while_held
+        assert {name: (state / name).read_bytes() for name in markers_before} == markers_before
+        assert {
+            name: (host.fake / name).read_bytes() for name in containers_before
+        } == containers_before
+        assert (state / "lock").is_dir(), "second deploy removed the first deploy's lock"
+        assert not _hay(host.llamadas(), r"purge_expired_data|retention")
+    finally:
+        release.touch()
+        if first.poll() is None:
+            try:
+                first.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                first.terminate()
+                first.communicate(timeout=10)
+                raise
+    stdout, stderr = first.communicate(timeout=10)
+    assert first.returncode == 0, f"{stdout}\n{stderr}"
+
+
+def test_compose_failure_restores_previously_stopped_replicas(host: Host) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+    backend_ids = host.fake / "backend_ids"
+    backend_ids.write_text("old1\nold2\n", encoding="utf-8", newline="\n")
+    stopped_ids = host.fake / "stopped_ids"
+    stopped_ids.write_text("old2\n", encoding="utf-8", newline="\n")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_UP_BACKEND_EXIT="1",
+        FAKE_RUNNING_VERSION="v1",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode == 1, resultado.stderr
+    assert resultado.stderr.count("ALERTA:") == 1
+    assert backend_ids.read_text(encoding="utf-8").splitlines() == ["old1", "old2"]
+    assert stopped_ids.read_text(encoding="utf-8").splitlines() == ["old2"]
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert _hay(host.llamadas(), r"docker stop -t \d+ old2$")
+    assert not _hay(host.llamadas(), r"purge_expired_data|retention")
+
+
+def test_partial_old_replica_cleanup_with_mixed_images_escalates_without_guessing(
+    host: Host,
+) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+    backend_ids = host.fake / "backend_ids"
+    backend_ids.write_text("old1-v1\nold2-v3\n", encoding="utf-8", newline="\n")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_RM_FAIL_AFTER_ID="old1-v1",
+        FAKE_RUNNING_VERSION="v1",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode != 0, resultado.stderr
+    assert resultado.stderr.count("ALERTA:") == 1, resultado.stderr
+    assert "injected rm failure after removing old1-v1" in resultado.stderr
+    assert "estado observado:" in resultado.stderr
+    assert "old2-v3[running=false" in resultado.stderr
+    assert "image_id=sha256:igual" in resultado.stderr
+    assert "new" in resultado.stderr and "-v2[running=true" in resultado.stderr
+    assert "no se eligio un tag automaticamente" in resultado.stderr
+    assert "escalar" in resultado.stderr.lower() and "operativa" in resultado.stderr.lower()
+    assert "Marcadores: current=v1; previous=v1" in resultado.stderr
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    actual = backend_ids.read_text(encoding="utf-8").splitlines()
+    assert "old1-v1" not in actual
+    assert "old2-v3" in actual
+    assert any(container.endswith("-v2") for container in actual)
+    assert not _hay(host.llamadas(), r"purge_expired_data|retention")
+    assert len(re.findall(r"docker compose up .*--scale backend=", "\n".join(host.llamadas()))) == 1
+
+
+def test_failed_rollout_with_ambiguous_previous_state_reports_and_escalates(
+    host: Host,
+) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+    backend_ids = host.fake / "backend_ids"
+    backend_ids.write_text("old1-v1\nold2-v3\n", encoding="utf-8", newline="\n")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_UP_BACKEND_EXIT="1",
+        FAKE_RUNNING_VERSION="v1",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode == 1, resultado.stderr
+    assert resultado.stderr.count("ALERTA:") == 1, resultado.stderr
+    assert "destino previo ambiguo" in resultado.stderr
+    assert "no se eligio un tag automaticamente" in resultado.stderr
+    assert "old1-v1[running=true,image=ghcr.io/x/shifty-backend:v1" in resultado.stderr
+    assert "old2-v3[running=true,image=ghcr.io/x/shifty-backend:v3" in resultado.stderr
+    assert "image_id=sha256:igual" in resultado.stderr
+    assert "escalar" in resultado.stderr.lower()
+    assert backend_ids.read_text(encoding="utf-8").splitlines() == ["old1-v1", "old2-v3"]
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert len(re.findall(r"docker compose up .*--scale backend=", "\n".join(host.llamadas()))) == 1
+    assert not _hay(host.llamadas(), r"purge_expired_data|retention")
+
+
+def test_previous_tag_drift_is_detected_before_compose_restore(host: Host) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_RM_FAIL_AFTER_ID="old1",
+        FAKE_RUNNING_VERSION="v1",
+        FAKE_RUNNING_IMAGE_ID="sha256:observed-old-image",
+        FAKE_IMAGE_ID="sha256:tag-now-points-elsewhere",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode != 0, resultado.stderr
+    assert resultado.stderr.count("ALERTA:") == 1, resultado.stderr
+    assert "el tag ghcr.io/x/shifty-backend:v1 ahora apunta" in resultado.stderr
+    assert "estado observado:" in resultado.stderr
+    assert "escalar" in resultado.stderr.lower()
+    assert len(re.findall(r"docker compose up .*--scale backend=", "\n".join(host.llamadas()))) == 1
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert not _hay(host.llamadas(), r"purge_expired_data|retention")
+
+
+def test_failed_new_replica_cleanup_restores_verified_previous_and_checks_state(
+    host: Host,
+) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_UP_BACKEND_EXIT="1",
+        FAKE_RM_FAIL_AFTER_ID="new3-v2",
+        FAKE_RUNNING_VERSION="v1",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode != 0, resultado.stderr
+    assert resultado.stderr.count("ALERTA:") == 1, resultado.stderr
+    assert "injected rm failure after removing new3-v2" in resultado.stderr
+    assert "replicas previas restauradas con Compose a v1 (2 replicas)" in resultado.stderr
+    assert (host.fake / "backend_ids").read_text(encoding="utf-8").splitlines() == [
+        "restored-backend1-v1",
+        "restored-backend2-v1",
+    ]
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert not _hay(host.llamadas(), r"purge_expired_data|retention")
+
+
+def test_manual_rollback_preflight_failure_emits_terminal_alert_without_mutation(
+    host: Host,
+) -> None:
+    _con_previous(host, actual="v2", previa="v1")
+    state = host.repo / ".deploy"
+    markers_before = {name: (state / name).read_bytes() for name in ("current", "previous")}
+    containers_before = {
+        name: (host.fake / name).read_bytes() for name in ("backend_ids", "frontend_ids")
+    }
+
+    resultado = host.correr(
+        "deploy.sh", "rollback", FAKE_CONFIG_EXIT="1", **_BASE_DEPLOY
+    )
+
+    assert resultado.returncode != 0, resultado.stderr
+    alerts = [line for line in resultado.stderr.splitlines() if "ALERTA:" in line]
+    assert len(alerts) == 1, alerts
+    assert "ROLLBACK manual" in alerts[0]
+    assert "preflight" in alerts[0].lower()
+    assert "current=v2; previous=v1" in alerts[0]
+    assert "Estado observado:" in alerts[0]
+    assert {name: (state / name).read_bytes() for name in markers_before} == markers_before
+    assert {name: (host.fake / name).read_bytes() for name in containers_before} == containers_before
+    assert not _hay(host.llamadas(), r"compose (pull|run|up)")
+    assert not _hay(host.llamadas(), r"purge_expired_data|retention")
+    assert not (state / "lock").exists()
+
+
+def test_manual_rollback_alert_reaches_only_local_test_receiver(host: Host) -> None:
+    _con_previous(host, actual="v2", previa="v1")
+    curl = shutil.which("curl.exe") or shutil.which("curl")
+    if not curl:
+        pytest.skip("requires curl to verify webhook delivery to the local receiver")
+
+    received: list[dict[str, str]] = []
+    arrived = threading.Event()
+
+    class Receiver(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+            length = int(self.headers.get("Content-Length", "0"))
+            received.append(json.loads(self.rfile.read(length)))
+            self.send_response(202)
+            self.end_headers()
+            arrived.set()
+
+        def log_message(self, *_args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    host.env["PATH"] = os.pathsep.join([str(Path(curl).parent), host.env["PATH"]])
+    endpoint = f"http://127.0.0.1:{server.server_port}/terminal-alert"
+    try:
+        resultado = host.correr(
+            "deploy.sh",
+            "rollback",
+            FAKE_CONFIG_EXIT="1",
+            ALERT_WEBHOOK_URL=endpoint,
+            **_BASE_DEPLOY,
+        )
+        assert resultado.returncode == 2, resultado.stderr
+        assert arrived.wait(5), "no webhook reached the local receiver"
+        assert len(received) == 1, received
+        assert "ROLLBACK manual detenido por preflight" in received[0]["text"]
+        assert "No se modificaron contenedores" in received[0]["text"]
+        assert "current=v2; previous=v1" in received[0]["text"]
+        assert "127.0.0.1" in endpoint
+        assert not host.mails(), "the alert must not use email in this test"
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=5)
+
+
+@pytest.mark.parametrize(
+    ("extra", "phase"),
+    [
+        ({"FAKE_PULL_EXIT": "1"}, "pull"),
+        ({"FAKE_MISSING_TAG": "v2"}, "image"),
+        ({"FAKE_MIGRATE_EXIT": "1"}, "migration"),
+    ],
+    ids=["pull", "missing-image", "migration"],
+)
+def test_pre_rollout_failure_preserves_existing_previous_and_never_runs_retention(
+    host: Host, extra: dict[str, str], phase: str
+) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+    state = host.repo / ".deploy"
+    before = {name: (state / name).read_bytes() for name in ("current", "previous")}
+
+    resultado = host.correr(
+        "deploy.sh", "deploy", APP_VERSION="v2", **_BASE_DEPLOY, **extra
+    )
+
+    assert resultado.returncode != 0, resultado.stderr
+    assert {name: (state / name).read_bytes() for name in before} == before
+    calls = host.llamadas()
+    assert not _hay(calls, r"purge_expired_data|retention")
+    assert not _hay(calls, r"compose up")
+    if phase == "pull":
+        assert not _hay(calls, r"compose run")
+    elif phase == "migration":
+        assert _hay(calls, r"compose run")
 
 
 def test_rollback_funciona_aunque_compose_exija_app_version(host: Host) -> None:
@@ -772,8 +1125,41 @@ def test_rollback_sin_la_imagen_previa_falla_con_alerta_y_no_toca_nada(
     assert resultado.returncode == 2
     assert "ALERTA" in resultado.stderr
     assert "shifty-backend:v1" in resultado.stderr
+    assert "Marcadores: current=v2; previous=v1" in resultado.stderr
+    assert "Estado observado:" in resultado.stderr
     assert not _hay(host.llamadas(), r"compose up")
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v2"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert not _hay(host.llamadas(), r"purge_expired_data|retention")
+
+
+def test_auto_rollback_sin_imagen_previa_alerta_y_conserva_estado_observado(
+    host: Host,
+) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_CURL_EXIT="22",
+        FAKE_MISSING_TAG="v1",
+        **_BASE_DEPLOY,
+    )
+
+    assert resultado.returncode == 2, resultado.stderr
+    assert resultado.stderr.count("ALERTA:") == 2, resultado.stderr
+    assert "rollback automatico a v1 imposible" in resultado.stderr
+    assert "Sin pull y sin las imagenes en el host" in resultado.stderr
+    assert "Marcadores: current=v2; previous=v1" in resultado.stderr
+    assert "Estado observado:" in resultado.stderr
+    assert "Escalar" in resultado.stderr
+    assert not _hay(host.llamadas(), r"compose up .*--scale backend=.*\bv1\b")
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v2"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    backend_ids = (host.fake / "backend_ids").read_text().splitlines()
+    assert len(backend_ids) == 2 and all(container.endswith("-v2") for container in backend_ids)
+    assert not _hay(host.llamadas(), r"purge_expired_data|retention")
 
 
 # --- frontend sin corte (2026-10-15, produccion) -----------------------------
@@ -1517,7 +1903,11 @@ def test_fallo_publicando_previous_no_trunca_el_marcador_ni_inicia_deploy(
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v0"
     assert not list((host.repo / ".deploy").glob(".previous.*"))
-    assert not _hay(host.llamadas(), r"compose (pull|run|up)")
+    llamadas = host.llamadas()
+    assert _hay(llamadas, r"compose pull")
+    assert _hay(llamadas, r"compose run --rm --no-deps -T backend alembic upgrade head")
+    assert not _hay(llamadas, r"compose up")
+    assert not _hay(llamadas, r"purge_expired_data|retention")
 
 
 def test_fallo_publicando_current_intenta_rollback_y_conserva_marcadores(
@@ -1571,11 +1961,13 @@ def test_fallo_del_rollback_reporta_su_propio_error_tras_fallo_de_current(
     assert resultado.stderr.count("ALERTA:") == 2
     assert "injected marker mv failure for current" in resultado.stderr
     assert "ROLLBACK a v1 no pudo completarse" in resultado.stderr
+    assert "Origen: rollback automatico" in resultado.stderr
     ultima_alerta = resultado.stderr.rsplit("ALERTA:", 1)[1]
     assert "injected stop failure for new4-v2" in ultima_alerta
     assert "no se pudo reemplazar el marcador current" not in ultima_alerta
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert not _hay(host.llamadas(), r"purge_expired_data|retention")
 
 
 @pytest.mark.parametrize(

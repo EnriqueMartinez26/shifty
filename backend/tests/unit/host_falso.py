@@ -81,6 +81,10 @@ if [ "$1" = compose ]; then
   case "$1" in
     version) echo "${FAKE_COMPOSE_VERSION:-2.29.1}"; exit 0 ;;
     config)
+      if [ "${FAKE_BLOCK_CONFIG:-}" = 1 ] && [ "$2" = -q ]; then
+        : > "$FAKE_DIR/deploy_lock_ready"
+        while [ ! -f "$FAKE_DIR/release_first_deploy" ]; do "$FAKE_SLEEP_REAL" 0.05; done
+      fi
       if [ "$2" = --services ]; then
         for s in ${FAKE_SERVICES:-db redis_cache redis_state rabbitmq backend celery_worker celery_worker_interactive celery_beat frontend nginx}; do echo "$s"; done
         exit 0
@@ -98,8 +102,16 @@ if [ "$1" = compose ]; then
       exit "${FAKE_CONFIG_EXIT:-0}" ;;
     ps)
       case "$*" in
-        *" backend"*) cat "$ids_backend" 2>/dev/null; exit 0 ;;
-        *" frontend"*) cat "$ids_frontend" 2>/dev/null; exit 0 ;;
+        *" backend"*)
+          case " $* " in *" --all "*|*" -a "*|*" -aq "*) cat "$ids_backend" 2>/dev/null ;;
+            *) if [ -f "$FAKE_DIR/stopped_ids" ]; then grep -vxFf "$FAKE_DIR/stopped_ids" "$ids_backend" 2>/dev/null; else cat "$ids_backend" 2>/dev/null; fi ;;
+          esac
+          exit 0 ;;
+        *" frontend"*)
+          case " $* " in *" --all "*|*" -a "*|*" -aq "*) cat "$ids_frontend" 2>/dev/null ;;
+            *) if [ -f "$FAKE_DIR/stopped_ids" ]; then grep -vxFf "$FAKE_DIR/stopped_ids" "$ids_frontend" 2>/dev/null; else cat "$ids_frontend" 2>/dev/null; fi ;;
+          esac
+          exit 0 ;;
         *" db"*) [ -n "${FAKE_DB_DOWN:-}" ] || echo dbid; exit 0 ;;
         *" nginx"*) echo nginxid; exit 0 ;;
         *) echo dbid; cat "$ids_backend" "$ids_frontend" 2>/dev/null; echo nginxid; exit 0 ;;
@@ -113,7 +125,7 @@ if [ "$1" = compose ]; then
       escala=$(printf '%s\n' "$*" | sed -n 's/.*--scale backend=\([0-9]*\).*/\1/p')
       if [ -n "$escala" ]; then
         case " $* " in
-          *" --no-recreate "*) ;;
+          *" --no-recreate "*) [ ! -f "$FAKE_DIR/stopped_ids" ] || : > "$FAKE_DIR/stopped_ids" ;;
           *)
             if [ "${FAKE_RESTORE_UP_PARTIAL:-0}" = 1 ]; then
               : > "$ids_backend"
@@ -265,7 +277,7 @@ case "$1" in
         *) version="${FAKE_RUNNING_VERSION:-}" ;;
       esac
       case "$id" in
-        *frontend*) servicio=frontend ;;
+        *frontend*|front-*) servicio=frontend ;;
         *) servicio=backend ;;
       esac
       # Servicio por convencion de nombre: shifty-<servicio>-<n>.
@@ -297,6 +309,10 @@ case "$1" in
       if [ -f "$FAKE_DIR/stopped_ids" ]; then
         grep -v -x "$id" "$FAKE_DIR/stopped_ids" > "$FAKE_DIR/stopped_ids.tmp" || true
         mv "$FAKE_DIR/stopped_ids.tmp" "$FAKE_DIR/stopped_ids"
+      fi
+      if [ "$id" = "${FAKE_RM_FAIL_AFTER_ID:-}" ]; then
+        echo "injected rm failure after removing $id" >&2
+        exit 1
       fi
     done ;;
   # FAKE_RESTART_FALLA=<nombre>: solo el restart de ese contenedor falla (13/11:
