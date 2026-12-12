@@ -1166,6 +1166,125 @@ def test_pull_fallido_frena_el_deploy_antes_de_migrar(host: Host) -> None:
     assert not _hay(host.llamadas(), r"compose (run|up)")
 
 
+@pytest.mark.parametrize(
+    ("command", "actual", "previous", "expected_code"),
+    [("deploy", "v1", "v0", 1), ("rollback", "v2", "v1", 2)],
+)
+@pytest.mark.parametrize(
+    ("failure", "diagnostic"),
+    [
+        ("error", "no se pudieron enumerar imagenes de Compose"),
+        ("empty", "Compose devolvio una lista de imagenes vacia"),
+    ],
+)
+def test_enumeracion_de_imagenes_fallida_o_vacia_frena_deploy_y_rollback(
+    host: Host,
+    command: str,
+    actual: str,
+    previous: str,
+    expected_code: int,
+    failure: str,
+    diagnostic: str,
+) -> None:
+    _con_previous(host, actual=actual, previa=previous)
+    state = host.repo / ".deploy"
+    markers_before = {
+        name: (state / name).read_bytes() for name in ("current", "previous")
+    }
+    containers_before = {
+        name: (host.fake / name).read_bytes()
+        for name in ("backend_ids", "frontend_ids")
+    }
+    fault = (
+        {"FAKE_CONFIG_IMAGES_EXIT": "17"}
+        if failure == "error"
+        else {"FAKE_CONFIG_IMAGES_EMPTY": "1"}
+    )
+
+    result = host.correr(
+        "deploy.sh", command, APP_VERSION="v2", **_BASE_DEPLOY, **fault
+    )
+
+    assert result.returncode == expected_code, result.stderr
+    assert diagnostic in result.stderr
+    calls = host.llamadas()
+    assert _hay(calls, r"docker compose pull")
+    assert not _hay(calls, r"docker compose (run|up)|docker (stop|rm)|alembic")
+    assert not _hay(calls, r"purge_expired_data|retention")
+    if command == "rollback":
+        assert result.stderr.count("ALERTA:") == 1, result.stderr
+    assert {
+        name: (state / name).read_bytes() for name in markers_before
+    } == markers_before
+    assert {
+        name: (host.fake / name).read_bytes() for name in containers_before
+    } == containers_before
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "ps",
+        "inspect",
+        "empty_image",
+        "untagged_image",
+        "digest_only_image",
+        "registry_port_image",
+    ],
+)
+def test_version_en_curso_ilegible_no_inicia_deploy(host: Host, failure: str) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+    state = host.repo / ".deploy"
+    (state / "current").unlink()
+    previous_before = (state / "previous").read_bytes()
+    containers_before = {
+        name: (host.fake / name).read_bytes()
+        for name in ("backend_ids", "frontend_ids")
+    }
+    fault = {
+        "ps": {"FAKE_PS_BACKEND_EXIT": "1"},
+        "inspect": {"FAKE_INSPECT_EXIT": "1"},
+        "empty_image": {"FAKE_INSPECT_IMAGE_EMPTY": "1"},
+        "untagged_image": {"FAKE_INSPECT_IMAGE": "ghcr.io/x/shifty-backend"},
+        "digest_only_image": {
+            "FAKE_INSPECT_IMAGE": "ghcr.io/x/shifty-backend@sha256:" + "a" * 64
+        },
+        "registry_port_image": {"FAKE_INSPECT_IMAGE": "registry:5000/shifty-backend"},
+    }[failure]
+
+    result = host.correr(
+        "deploy.sh", "deploy", APP_VERSION="v2", **_BASE_DEPLOY, **fault
+    )
+
+    assert result.returncode == 1, result.stderr
+    assert "no se pudo identificar la version en curso" in result.stderr
+    calls = host.llamadas()
+    assert not _hay(calls, r"docker compose (pull|run|up)|config --images|alembic")
+    assert not _hay(calls, r"purge_expired_data|retention")
+    assert not (state / "current").exists()
+    assert (state / "previous").read_bytes() == previous_before
+    assert {
+        name: (host.fake / name).read_bytes() for name in containers_before
+    } == containers_before
+
+
+def test_primer_deploy_sin_version_activa_sigue_avanzando(host: Host) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+    state = host.repo / ".deploy"
+    (state / "current").unlink()
+    (state / "previous").unlink()
+    (host.fake / "backend_ids").write_text("", encoding="utf-8")
+    (host.fake / "frontend_ids").write_text("", encoding="utf-8")
+
+    result = host.correr("deploy.sh", "deploy", APP_VERSION="v2", **_BASE_DEPLOY)
+
+    assert result.returncode == 0, result.stderr
+    assert _hay(host.llamadas(), r"docker compose run")
+    assert _hay(host.llamadas(), r"docker compose up .*--scale backend=")
+    assert (state / "current").read_text(encoding="utf-8").strip() == "v2"
+    assert not (state / "previous").exists()
+
+
 def test_una_imagen_que_no_quedo_local_frena_el_deploy(host: Host) -> None:
     _preparar_deploy(host)
 
