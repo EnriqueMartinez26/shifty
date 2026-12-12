@@ -930,6 +930,43 @@ def test_manual_rollback_preflight_failure_emits_terminal_alert_without_mutation
     assert not (state / "lock").exists()
 
 
+@pytest.mark.parametrize(
+    "previous", [None, "", "\n"], ids=["absent", "empty", "blank-line"]
+)
+def test_manual_rollback_without_previous_target_emits_one_terminal_alert(
+    host: Host, previous: str | None
+) -> None:
+    # 2026-12-11, PR #367 review: a manual rollback with .deploy/previous
+    # absent, empty or blank died through `die` (exit 1) with no alert.
+    _preparar_deploy(host, actual="v2")
+    state = host.repo / ".deploy"
+    if previous is not None:
+        (state / "previous").write_text(previous, encoding="utf-8")
+    markers_before = {p.name: p.read_bytes() for p in state.iterdir() if p.is_file()}
+    containers_before = {
+        name: (host.fake / name).read_bytes()
+        for name in ("backend_ids", "frontend_ids")
+    }
+
+    resultado = host.correr("deploy.sh", "rollback", **_BASE_DEPLOY)
+
+    assert resultado.returncode == 2, resultado.stderr
+    alerts = [line for line in resultado.stderr.splitlines() if "ALERTA:" in line]
+    assert len(alerts) == 1, alerts
+    assert "ROLLBACK manual sin destino previo" in alerts[0]
+    assert ".deploy/previous" in alerts[0]
+    assert "current=v2" in alerts[0]
+    assert {
+        p.name: p.read_bytes() for p in state.iterdir() if p.is_file()
+    } == markers_before
+    assert {
+        name: (host.fake / name).read_bytes() for name in containers_before
+    } == containers_before
+    assert not _hay(host.llamadas(), r"compose ")
+    assert not _hay(host.llamadas(), r"purge_expired_data|retention")
+    assert not (state / "lock").exists()
+
+
 def test_manual_rollback_alert_reaches_only_local_test_receiver(host: Host) -> None:
     _con_previous(host, actual="v2", previa="v1")
     curl = shutil.which("curl.exe") or shutil.which("curl")

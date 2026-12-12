@@ -954,7 +954,11 @@ case "${1:-deploy}" in
     # El compose de produccion exige APP_VERSION hasta para `config`: el
     # preflight ya corre con la version a la que se vuelve.
     APP_VERSION="$(head -n 1 "$estado_dir/previous" 2>/dev/null || true)"
-    [ -n "$APP_VERSION" ] || die "rollback: no hay version anterior en $estado_dir/previous"
+    if [ -z "$APP_VERSION" ]; then
+      alert "deploy: ROLLBACK manual sin destino previo" \
+        "No hay version anterior en $estado_dir/previous (falta, esta vacio o su primera linea esta en blanco). No se eligio otra version y no se modificaron contenedores ni marcadores (current=$(head -n 1 "$estado_dir/current" 2>/dev/null || echo '(ninguno)')). Escalar antes de reintentar; no ejecutar retención."
+      exit 2
+    fi
     export APP_VERSION
     salida_preflight=""
     estado_backend=""
