@@ -81,6 +81,10 @@ if [ "$1" = compose ]; then
   case "$1" in
     version) echo "${FAKE_COMPOSE_VERSION:-2.29.1}"; exit 0 ;;
     config)
+      if [ "${FAKE_BLOCK_CONFIG:-}" = 1 ] && [ "$2" = -q ]; then
+        : > "$FAKE_DIR/deploy_lock_ready"
+        while [ ! -f "$FAKE_DIR/release_first_deploy" ]; do "$FAKE_SLEEP_REAL" 0.05; done
+      fi
       if [ "$2" = --services ]; then
         for s in ${FAKE_SERVICES:-db redis_cache redis_state rabbitmq backend celery_worker celery_worker_interactive celery_beat frontend nginx}; do echo "$s"; done
         exit 0
@@ -98,8 +102,16 @@ if [ "$1" = compose ]; then
       exit "${FAKE_CONFIG_EXIT:-0}" ;;
     ps)
       case "$*" in
-        *" backend"*) cat "$ids_backend" 2>/dev/null; exit 0 ;;
-        *" frontend"*) cat "$ids_frontend" 2>/dev/null; exit 0 ;;
+        *" backend"*)
+          case " $* " in *" --all "*|*" -a "*|*" -aq "*) cat "$ids_backend" 2>/dev/null ;;
+            *) if [ -f "$FAKE_DIR/stopped_ids" ]; then grep -vxFf "$FAKE_DIR/stopped_ids" "$ids_backend" 2>/dev/null; else cat "$ids_backend" 2>/dev/null; fi ;;
+          esac
+          exit 0 ;;
+        *" frontend"*)
+          case " $* " in *" --all "*|*" -a "*|*" -aq "*) cat "$ids_frontend" 2>/dev/null ;;
+            *) if [ -f "$FAKE_DIR/stopped_ids" ]; then grep -vxFf "$FAKE_DIR/stopped_ids" "$ids_frontend" 2>/dev/null; else cat "$ids_frontend" 2>/dev/null; fi ;;
+          esac
+          exit 0 ;;
         *" db"*) [ -n "${FAKE_DB_DOWN:-}" ] || echo dbid; exit 0 ;;
         *" nginx"*) echo nginxid; exit 0 ;;
         *) echo dbid; cat "$ids_backend" "$ids_frontend" 2>/dev/null; echo nginxid; exit 0 ;;
@@ -112,6 +124,24 @@ if [ "$1" = compose ]; then
     up)
       escala=$(printf '%s\n' "$*" | sed -n 's/.*--scale backend=\([0-9]*\).*/\1/p')
       if [ -n "$escala" ]; then
+        case " $* " in
+          *" --no-recreate "*) [ ! -f "$FAKE_DIR/stopped_ids" ] || : > "$FAKE_DIR/stopped_ids" ;;
+          *)
+            if [ "${FAKE_RESTORE_UP_PARTIAL:-0}" = 1 ]; then
+              : > "$ids_backend"
+              echo "restored-backend1-$APP_VERSION" >> "$ids_backend"
+              : > "$FAKE_DIR/stopped_ids"
+              exit 1
+            fi
+            [ "${FAKE_RESTORE_UP_EXIT:-0}" = 0 ] || exit "$FAKE_RESTORE_UP_EXIT"
+            : > "$ids_backend"
+            : > "$FAKE_DIR/stopped_ids"
+            n=0
+            while [ "$n" -lt "$escala" ]; do
+              n=$((n + 1)); echo "restored-backend$n-$APP_VERSION" >> "$ids_backend"
+            done
+            exit 0 ;;
+        esac
         actuales=$(grep -c . "$ids_backend" 2>/dev/null || true)
         n=${actuales:-0}
         while [ "$n" -lt "$escala" ]; do
@@ -124,6 +154,24 @@ if [ "$1" = compose ]; then
       # sano (las crea igual, como compose cuando --wait vence).
       escala=$(printf '%s\n' "$*" | sed -n 's/.*--scale frontend=\([0-9]*\).*/\1/p')
       if [ -n "$escala" ]; then
+        case " $* " in
+          *" --no-recreate "*) ;;
+          *)
+            if [ "${FAKE_RESTORE_UP_PARTIAL:-0}" = 1 ]; then
+              : > "$ids_frontend"
+              echo "restored-frontend1-$APP_VERSION" >> "$ids_frontend"
+              : > "$FAKE_DIR/stopped_ids"
+              exit 1
+            fi
+            [ "${FAKE_RESTORE_UP_EXIT:-0}" = 0 ] || exit "$FAKE_RESTORE_UP_EXIT"
+            : > "$ids_frontend"
+            : > "$FAKE_DIR/stopped_ids"
+            n=0
+            while [ "$n" -lt "$escala" ]; do
+              n=$((n + 1)); echo "restored-frontend$n-$APP_VERSION" >> "$ids_frontend"
+            done
+            exit 0 ;;
+        esac
         actuales=$(grep -c . "$ids_frontend" 2>/dev/null || true)
         n=${actuales:-0}
         while [ "$n" -lt "$escala" ]; do
@@ -173,6 +221,30 @@ if [ "$1" = compose ]; then
   esac
 fi
 case "$1" in
+  stop)
+    shift
+    if [ "$1" = "-t" ]; then shift 2; fi
+    for id in "$@"; do
+      if [ "$id" = "${FAKE_STOP_FAIL_ID:-}" ]; then
+        echo "injected stop failure for $id" >&2
+        exit 1
+      fi
+      printf '%s\n' "$id" >> "$FAKE_DIR/stopped_ids"
+    done
+    exit 0 ;;
+  start)
+    shift; fallo=0
+    for id in "$@"; do
+      if [ "$id" = "${FAKE_START_FAIL_ID:-}" ]; then
+        echo "injected start failure for $id" >&2
+        fallo=1
+        continue
+      fi
+      [ -f "$FAKE_DIR/stopped_ids" ] || continue
+      grep -v -x "$id" "$FAKE_DIR/stopped_ids" > "$FAKE_DIR/stopped_ids.tmp" || true
+      mv "$FAKE_DIR/stopped_ids.tmp" "$FAKE_DIR/stopped_ids"
+    done
+    exit "$fallo" ;;
   # FAKE_PS_EXIT: `docker ps` que falla sin colgarse (daemon caido: "Cannot
   # connect to the Docker daemon").
   ps) for id in ${FAKE_UNHEALTHY_IDS:-}; do echo "$id"; done; exit "${FAKE_PS_EXIT:-0}" ;;
@@ -187,10 +259,32 @@ case "$1" in
   inspect)
     formato="$3"; shift 3
     for id in "$@"; do
+      if [ "$formato" = "{{.State.Running}}" ]; then
+        presente=0
+        for ids in "$ids_backend" "$ids_frontend"; do
+          [ -f "$ids" ] && grep -q -x "$id" "$ids" && presente=1
+        done
+        [ "$presente" = 1 ] || exit 1
+        if [ -f "$FAKE_DIR/stopped_ids" ] && grep -q -x "$id" "$FAKE_DIR/stopped_ids"; then
+          echo false
+        else
+          echo true
+        fi
+        continue
+      fi
+      case "$id" in
+        *-v*) version="${id##*-}" ;;
+        *) version="${FAKE_RUNNING_VERSION:-}" ;;
+      esac
+      case "$id" in
+        *frontend*|front-*) servicio=frontend ;;
+        *) servicio=backend ;;
+      esac
       # Servicio por convencion de nombre: shifty-<servicio>-<n>.
       svc="${id%-[0-9]*}"; svc="${svc#shifty-}"
       case "$formato" in
-        *Config.Image*) echo "ghcr.io/x/shifty-backend:${FAKE_RUNNING_VERSION:-}" ;;
+        *Config.Image*) echo "ghcr.io/x/shifty-$servicio:$version" ;;
+        "{{.State.Health.Status}}") echo "${FAKE_HEALTH:-healthy}" ;;
         *compose.service*) echo "/$id $svc" ;;
         *Health*) echo "/$id ${FAKE_HEALTH:-healthy}" ;;
         *.Image*) echo "${FAKE_RUNNING_IMAGE_ID:-sha256:igual}" ;;
@@ -203,11 +297,23 @@ case "$1" in
     shift
     for id in "$@"; do
       [ "$id" = -f ] && continue
+      if [ "$id" = "${FAKE_RM_FAIL_ID:-}" ]; then
+        echo "injected rm failure for $id" >&2
+        exit 1
+      fi
       for ids in "$ids_backend" "$ids_frontend"; do
         [ -f "$ids" ] || continue
         grep -v -x "$id" "$ids" > "$ids.tmp" 2>/dev/null || true
         mv "$ids.tmp" "$ids"
       done
+      if [ -f "$FAKE_DIR/stopped_ids" ]; then
+        grep -v -x "$id" "$FAKE_DIR/stopped_ids" > "$FAKE_DIR/stopped_ids.tmp" || true
+        mv "$FAKE_DIR/stopped_ids.tmp" "$FAKE_DIR/stopped_ids"
+      fi
+      if [ "$id" = "${FAKE_RM_FAIL_AFTER_ID:-}" ]; then
+        echo "injected rm failure after removing $id" >&2
+        exit 1
+      fi
     done ;;
   # FAKE_RESTART_FALLA=<nombre>: solo el restart de ese contenedor falla (13/11:
   # dockerd devolvia "context deadline exceeded").
@@ -404,6 +510,29 @@ if [ "$*" = "-u +%H:%M" ] && [ -n "${FAKE_HORA_UTC:-}" ]; then
   exit 0
 fi
 exec "$FAKE_DATE_REAL" "$@"
+"""
+
+# mv puede fallar solo al reemplazar un marcador, para verificar que el
+# temporal no trunca `.deploy/current` o `.deploy/previous`.
+_MV = r"""#!/bin/sh
+for ultimo in "$@"; do :; done
+if [ -n "${FAKE_MV_FAIL_MARKER:-}" ]; then
+  case "$ultimo" in
+    */.deploy/"$FAKE_MV_FAIL_MARKER")
+      if [ "${FAKE_MV_FAIL_ONCE:-0}" = 1 ]; then
+        centinela="$FAKE_DIR/mv_fail_once_$FAKE_MV_FAIL_MARKER"
+        if [ ! -e "$centinela" ]; then
+          : > "$centinela"
+          echo "injected marker mv failure for $FAKE_MV_FAIL_MARKER" >&2
+          exit 1
+        fi
+      else
+        echo "injected marker mv failure for $FAKE_MV_FAIL_MARKER" >&2
+        exit 1
+      fi ;;
+  esac
+fi
+exec "$FAKE_MV_REAL" "$@"
 """
 
 
@@ -814,7 +943,10 @@ def crear_host(tmp_path: Path) -> Host:
     # System32, donde `find` es otro programa.
     herramientas = str(Path(BASH).parent)
     sleep_real = shutil.which("sleep", path=herramientas) or shutil.which("sleep")
+    mv_real = shutil.which("mv", path=herramientas) or shutil.which("mv")
     assert sleep_real, "hace falta el sleep de coreutils"
+    assert mv_real, "hace falta mv"
+    _ejecutable(bin_dir / "mv", _MV)
     rutas = [str(bin_dir), herramientas, os.environ.get("PATH", "")]
     # Git Bash no trae flock (util-linux) y sin flock el guard no reinicia
     # (modo observacion, revision del 2026-11-15). En Windows, al final del
@@ -844,6 +976,7 @@ def crear_host(tmp_path: Path) -> Host:
         "HARDENING_SSHD_CONFIG": (fake / "sshd_config").as_posix(),
         "GUARD_LOADAVG_FILE": (fake / "loadavg").as_posix(),
         "FAKE_SLEEP_REAL": Path(sleep_real).as_posix(),
+        "FAKE_MV_REAL": Path(mv_real).as_posix(),
     }
     for variable in (
         "APP_VERSION",
@@ -855,6 +988,8 @@ def crear_host(tmp_path: Path) -> Host:
         "ALERT_STATELESS_EVERY_HOURS",
         "COMPOSE_FILE",
         "DEPLOY_SKIP_QUALITY_CHECK",
+        "FAKE_MV_FAIL_MARKER",
+        "FAKE_MV_FAIL_ONCE",
     ):
         env.pop(variable, None)
     return Host(tmp_path, fake, repo, state, backups, env)
