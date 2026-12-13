@@ -141,10 +141,30 @@ version_en_curso() {
   fi
   # Primer deploy con este script: el tag de la imagen del backend que corre.
   local id imagen
-  id="$(docker compose ps -q "$DEPLOY_BACKEND_SERVICE" | head -n 1)"
+  if ! id="$(docker compose ps -q "$DEPLOY_BACKEND_SERVICE" | head -n 1)"; then
+    log "deploy: no se pudo identificar la version en curso: docker compose ps fallo"
+    return 1
+  fi
   [ -n "$id" ] || return 0
-  imagen="$(docker inspect -f '{{.Config.Image}}' "$id")"
-  case "$imagen" in *:*) printf '%s\n' "${imagen##*:}" ;; esac
+  if ! imagen="$(docker inspect -f '{{.Config.Image}}' "$id")"; then
+    log "deploy: no se pudo identificar la version en curso: docker inspect fallo"
+    return 1
+  fi
+  local referencia version
+  referencia="${imagen%%@*}"
+  referencia="${referencia##*/}"
+  case "$referencia" in
+    *:*) version="${referencia##*:}" ;;
+    *)
+      log "deploy: no se pudo identificar la version en curso: docker inspect no devolvio una imagen con tag"
+      return 1
+      ;;
+  esac
+  if [ -z "$version" ]; then
+    log "deploy: no se pudo identificar la version en curso: docker inspect no devolvio una imagen con tag"
+    return 1
+  fi
+  printf '%s\n' "$version"
 }
 
 # Devuelve el tag común de las replicas actuales de un servicio. En un primer
@@ -713,13 +733,26 @@ resto_de_la_app() {
 # Cada `imagen:tag` que va a correr tiene que estar local: sin esto, un pull
 # a medias terminaba en un `up` que construia o que fallaba a mitad de camino.
 imagenes_locales() {
-  local imagen faltan=""
+  local imagen faltan="" imagenes
+  DEPLOY_IMAGE_FAILURE=""
   # shellcheck disable=SC2086
-  for imagen in $(docker compose config --images $DEPLOY_SERVICES); do
+  if ! imagenes="$(docker compose config --images $DEPLOY_SERVICES)"; then
+    DEPLOY_IMAGE_FAILURE="no se pudieron enumerar imagenes de Compose (docker compose config --images)"
+    log "deploy: $DEPLOY_IMAGE_FAILURE"
+    return 1
+  fi
+  if [[ -z "${imagenes//[[:space:]]/}" ]]; then
+    DEPLOY_IMAGE_FAILURE="Compose devolvio una lista de imagenes vacia (docker compose config --images)"
+    log "deploy: $DEPLOY_IMAGE_FAILURE"
+    return 1
+  fi
+  while IFS= read -r imagen; do
+    [ -n "$imagen" ] || continue
     docker image inspect "$imagen" >/dev/null 2>&1 || faltan="$faltan $imagen"
-  done
+  done <<< "$imagenes"
   if [ -n "$faltan" ]; then
-    log "faltan imagenes locales:$faltan"
+    DEPLOY_IMAGE_FAILURE="faltan imagenes locales:$faltan"
+    log "$DEPLOY_IMAGE_FAILURE"
     return 1
   fi
 }
@@ -798,7 +831,7 @@ desplegar_version() {
     marcador_previous="$(head -n 1 "$estado_dir/previous" 2>/dev/null || echo '(ninguno)')"
     estado_backend="$(describir_estado_servicio "$DEPLOY_BACKEND_SERVICE")"
     estado_frontend="$(describir_estado_servicio "$DEPLOY_FRONTEND_SERVICE")"
-    alert "deploy: $etiqueta a $version imposible, faltan imagenes locales" \
+    alert "deploy: $etiqueta a $version imposible, ${DEPLOY_IMAGE_FAILURE:-faltan imagenes locales}" \
       "Sin pull y sin las imagenes en el host no hay a que volver. No se modificaron contenedores. Marcadores: current=$marcador_current; previous=$marcador_previous. Estado observado: $DEPLOY_BACKEND_SERVICE={$estado_backend}; $DEPLOY_FRONTEND_SERVICE={$estado_frontend}. Escalar intervención operativa; no ejecutar retención."
     return 2
   fi
@@ -846,7 +879,7 @@ cmd_deploy() {
   # toca previous: pisarlo con ese mismo sha perdia el destino del rollback
   # (2026-10-12, produccion: previous paso de a203ee54 a 494f5072).
   local anterior redeploy=0
-  anterior="$(version_en_curso)"
+  anterior="$(version_en_curso)" || die "deploy: no se pudo identificar la version en curso; no se inicia el deploy"
   if [ -n "$anterior" ] && [ "$anterior" = "$nueva" ]; then
     redeploy=1
     log "deploy: redeploy de la misma version $nueva; previous sigue en $(head -n 1 "$estado_dir/previous" 2>/dev/null || echo '(ninguna)')"
@@ -856,7 +889,7 @@ cmd_deploy() {
   export APP_VERSION="$nueva"
   # shellcheck disable=SC2086
   docker compose pull $DEPLOY_SERVICES || die "deploy: pull de $nueva fallo (la imagen esta publicada en GHCR? docker login ghcr.io?)"
-  imagenes_locales || die "deploy: despues del pull faltan imagenes de $nueva; no se migra ni se recrea nada"
+  imagenes_locales || die "deploy: despues del pull no se pudieron validar las imagenes de $nueva (${DEPLOY_IMAGE_FAILURE:-fallo desconocido}); no se migra ni se recrea nada"
   migrar
   if [ "$redeploy" = 0 ] && [ -n "$anterior" ]; then
     publicar_marcador previous "$anterior" || die "deploy: $DEPLOY_MARKER_FAILURE; no se modificaron los servicios"

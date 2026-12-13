@@ -90,6 +90,7 @@ if [ "$1" = compose ]; then
         exit 0
       fi
       if [ "$2" = --images ]; then
+        [ "${FAKE_CONFIG_IMAGES_EMPTY:-}" = 1 ] && exit 0
         shift 2
         for s in "$@"; do
           case "$s" in
@@ -97,12 +98,12 @@ if [ "$1" = compose ]; then
             *) echo "ghcr.io/x/shifty-$s:$APP_VERSION" ;;
           esac
         done
-        exit 0
+        exit "${FAKE_CONFIG_IMAGES_EXIT:-0}"
       fi
       exit "${FAKE_CONFIG_EXIT:-0}" ;;
     ps)
       case "$*" in
-        *" backend"*)
+        *" backend"*) [ -n "${FAKE_PS_BACKEND_EXIT:-}" ] && exit "$FAKE_PS_BACKEND_EXIT";
           case " $* " in *" --all "*|*" -a "*|*" -aq "*) cat "$ids_backend" 2>/dev/null ;;
             *) if [ -f "$FAKE_DIR/stopped_ids" ]; then grep -vxFf "$FAKE_DIR/stopped_ids" "$ids_backend" 2>/dev/null; else cat "$ids_backend" 2>/dev/null; fi ;;
           esac
@@ -283,7 +284,13 @@ case "$1" in
       # Servicio por convencion de nombre: shifty-<servicio>-<n>.
       svc="${id%-[0-9]*}"; svc="${svc#shifty-}"
       case "$formato" in
-        *Config.Image*) echo "ghcr.io/x/shifty-$servicio:$version" ;;
+        *Config.Image*)
+          if [ -n "${FAKE_INSPECT_IMAGE_EMPTY:-}" ]; then
+            :
+          else
+            echo "${FAKE_INSPECT_IMAGE:-ghcr.io/x/shifty-$servicio:$version}"
+          fi
+          ;;
         "{{.State.Health.Status}}") echo "${FAKE_HEALTH:-healthy}" ;;
         *compose.service*) echo "/$id $svc" ;;
         *Health*) echo "/$id ${FAKE_HEALTH:-healthy}" ;;
