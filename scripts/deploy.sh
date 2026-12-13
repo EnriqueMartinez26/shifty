@@ -123,6 +123,7 @@ cd "$SHIFTY_DIR"
 
 estado_dir="$SHIFTY_DIR/.deploy"
 lock="$estado_dir/lock"
+DEPLOY_GATE_FAILURE=""
 
 # --- utilidades -------------------------------------------------------------
 
@@ -764,18 +765,36 @@ imagenes_locales() {
 # que no sea la de "sin alarmas" de 3.13.7 cuenta como alarma y la compuerta
 # falla cerrada.
 compuerta() {
-  local fallos=0 i url
+  local fallos=0 i url url_path curl_exit primer_fallo=""
+  DEPLOY_GATE_FAILURE=""
   for ((i = 1; i <= DEPLOY_GATE_CHECKS; i++)); do
     for url in $DEPLOY_HEALTH_URL $DEPLOY_SMOKE_URLS; do
-      if ! curl -fsS -o /dev/null -m 5 "$url"; then
+      if curl -fsS -o /dev/null -m 5 "$url"; then
+        :
+      else
+        curl_exit=$?
         fallos=$((fallos + 1))
-        log "compuerta: $url no respondio bien ($i/$DEPLOY_GATE_CHECKS)"
+        # Alertas y logs nunca incluyen el host, userinfo, query ni fragmento.
+        url_path="${url%%\?*}"
+        url_path="${url_path%%\#*}"
+        if [[ "$url_path" == *"://"* ]]; then
+          url_path="${url_path#*://}"
+          url_path="${url_path##*@}"
+        fi
+        if [[ "$url_path" == */* ]]; then
+          url_path="/${url_path#*/}"
+        else
+          url_path="/"
+        fi
+        [ -n "$primer_fallo" ] || primer_fallo="$url_path (curl exit $curl_exit)"
+        log "compuerta: $url_path no respondio bien (curl exit $curl_exit; $i/$DEPLOY_GATE_CHECKS)"
       fi
     done
     sleep "$DEPLOY_GATE_INTERVAL"
   done
   if [ "$fallos" -gt "$DEPLOY_GATE_MAX_FAILURES" ]; then
-    log "compuerta: $fallos chequeos fallidos (maximo $DEPLOY_GATE_MAX_FAILURES)"
+    DEPLOY_GATE_FAILURE="compuerta HTTP: $fallos chequeos fallidos (maximo $DEPLOY_GATE_MAX_FAILURES); ruta fallida: $primer_fallo"
+    log "compuerta: $DEPLOY_GATE_FAILURE"
     return 1
   fi
 
@@ -786,7 +805,8 @@ compuerta() {
     enfermos="$(docker inspect -f '{{.Name}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' $ids |
       awk '$2 == "unhealthy" { sub("^/", "", $1); print $1 }' | tr '\n' ' ')"
     if [ -n "${enfermos// /}" ]; then
-      log "compuerta: contenedores unhealthy: $enfermos"
+      DEPLOY_GATE_FAILURE="contenedores unhealthy: $enfermos"
+      log "compuerta: $DEPLOY_GATE_FAILURE"
       return 1
     fi
   fi
@@ -795,11 +815,13 @@ compuerta() {
   # publicadores: el OTP y los jobs se quedan esperando aunque /ready conteste.
   local alarmas
   if ! alarmas="$(docker compose exec -T rabbitmq rabbitmq-diagnostics -q alarms --formatter json 2>&1)"; then
+    DEPLOY_GATE_FAILURE="no se pudieron consultar las alarmas de rabbitmq"
     log "compuerta: no se pudo consultar las alarmas de rabbitmq: $alarmas"
     return 1
   fi
   alarmas="$(printf '%s' "$alarmas" | tr -d '[:space:]')"
   if ! rabbitmq_sin_alarmas "$alarmas"; then
+    DEPLOY_GATE_FAILURE="rabbitmq tiene alarmas activas o una salida que no se entiende"
     log "compuerta: rabbitmq tiene alarmas activas (o una salida que no se entiende): $alarmas"
     return 1
   fi
@@ -809,7 +831,8 @@ compuerta() {
   total="$(printf '%s\n' "$lineas" | grep -c '"s":' || true)"
   errores="$(printf '%s\n' "$lineas" | grep -cE '"s":"?5[0-9]{2}' || true)"
   if [ "$errores" -ge "$DEPLOY_GATE_MIN_5XX" ] && [ $((errores * 1000)) -gt $((total * 5)) ]; then
-    log "compuerta: 5xx $errores de $total en $DEPLOY_GATE_LOG_WINDOW (> 0,5 %)"
+    DEPLOY_GATE_FAILURE="5xx $errores de $total en $DEPLOY_GATE_LOG_WINDOW (> 0,5 %)"
+    log "compuerta: $DEPLOY_GATE_FAILURE"
     return 1
   fi
   log "compuerta: ok ($fallos fallos sueltos, 5xx $errores/$total)"
@@ -822,6 +845,7 @@ desplegar_version() {
   local version="$1" etiqueta="$2"
   DEPLOY_MARKER_FAILURE=""
   DEPLOY_ROLLOUT_FAILURE=""
+  DEPLOY_GATE_FAILURE=""
   export APP_VERSION="$version"
   # shellcheck disable=SC2086
   docker compose pull $DEPLOY_SERVICES || log "$etiqueta: pull fallo; sigo solo si las imagenes de $version estan locales"
@@ -858,7 +882,7 @@ cmd_rollback() {
     return 0
   fi
   [ "$codigo" = 2 ] && return 2
-  local motivo="${DEPLOY_MARKER_FAILURE:-${DEPLOY_ROLLOUT_FAILURE:-falló el rollout o la compuerta del rollback}}"
+  local motivo="${DEPLOY_MARKER_FAILURE:-${DEPLOY_ROLLOUT_FAILURE:-${DEPLOY_GATE_FAILURE:-falló el rollout o la compuerta del rollback}}}"
   local marcador_current marcador_previous estado_backend estado_frontend
   marcador_current="$(head -n 1 "$estado_dir/current" 2>/dev/null || echo '(ninguno)')"
   marcador_previous="$(head -n 1 "$estado_dir/previous" 2>/dev/null || echo '(ninguno)')"
@@ -916,6 +940,8 @@ cmd_deploy() {
         elif compuerta; then
           log "deploy: ok, corre $nueva"
           return 0
+        else
+          causa="${DEPLOY_GATE_FAILURE:-fallo la compuerta}"
         fi
       fi
       ;;

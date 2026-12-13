@@ -561,7 +561,9 @@ def test_compuerta_fallida_en_un_redeploy_no_hace_rollback_y_conserva_previous(
     )
 
     assert resultado.returncode == 1
-    assert "ALERTA: deploy v2: fallo la compuerta en un redeploy" in resultado.stderr
+    assert "ALERTA: deploy v2: compuerta HTTP:" in resultado.stderr
+    assert "chequeos fallidos" in resultado.stderr
+    assert "/api/ops/health/ready" in resultado.stderr
     assert "make rollback" in resultado.stderr
     llamadas = host.llamadas()
     # Una sola ronda de backend: ni rollback a v2 ni a v1.
@@ -584,6 +586,8 @@ def test_compuerta_con_5xx_sobre_el_umbral_hace_rollback(host: Host) -> None:
 
     assert resultado.returncode != 0
     assert "5xx" in resultado.stderr
+    alertas = resultado.stderr.split("ALERTA:")[1:]
+    assert any("5xx 3 de 103" in alerta for alerta in alertas), alertas
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
 
 
@@ -612,6 +616,33 @@ def test_un_contenedor_unhealthy_hace_fallar_la_compuerta(host: Host) -> None:
 
     assert resultado.returncode != 0
     assert "unhealthy" in resultado.stderr
+    alertas = resultado.stderr.split("ALERTA:")[1:]
+    assert any("contenedores unhealthy:" in alerta for alerta in alertas), alertas
+
+
+def test_manual_rollback_alerta_causa_health_check_sin_secretos(host: Host) -> None:
+    _con_previous(host, actual="v2", previa="v1")
+    health_url = "https://health.example.com/api/ops/health/ready?token=top-secret"
+
+    resultado = host.correr(
+        "deploy.sh",
+        "rollback",
+        DEPLOY_HEALTH_URL=health_url,
+        FAKE_CURL_EXIT="22",
+        **_BASE_DEPLOY,
+    )
+
+    alertas = resultado.stderr.split("ALERTA:")[1:]
+    assert resultado.returncode == 2, resultado.stderr
+    assert len(alertas) == 1, alertas
+    assert "chequeos fallidos" in alertas[0].lower()
+    assert "/api/ops/health/ready" in alertas[0]
+    assert "curl exit 22" in alertas[0]
+    assert "top-secret" not in resultado.stderr
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert not _hay(host.llamadas(), r"purge_expired_data|retention")
+    assert not (host.repo / ".deploy" / "lock").exists()
 
 
 def test_rollback_usa_la_version_previa_y_nunca_migra(host: Host) -> None:
@@ -1794,6 +1825,11 @@ def test_rabbitmq_con_alarmas_o_ilegible_hace_fallar_la_compuerta(
 
     assert resultado.returncode != 0
     assert "rabbitmq tiene alarmas activas" in resultado.stderr
+    alertas = resultado.stderr.split("ALERTA:")[1:]
+    assert any(
+        "rabbitmq" in alerta.lower() and "alarmas" in alerta.lower()
+        for alerta in alertas
+    ), alertas
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
 
 
@@ -2142,6 +2178,35 @@ def test_fallo_publicando_current_intenta_rollback_y_conserva_marcadores(
         container_id.endswith("-v1")
         for container_id in (host.fake / "frontend_ids").read_text().split()
     )
+
+
+def test_automatic_rollback_preserva_causas_distintas_de_compuerta_y_rollout(
+    host: Host,
+) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_CURL_EXIT="22",
+        FAKE_STOP_FAIL_ID="new4-v2",
+        FAKE_RUNNING_VERSION="v1",
+        **_BASE_DEPLOY,
+    )
+
+    alertas = resultado.stderr.split("ALERTA:")[1:]
+    assert resultado.returncode == 2, resultado.stderr
+    assert len(alertas) == 2, alertas
+    assert "chequeos fallidos" in alertas[0].lower()
+    assert "/api/ops/health/ready" in alertas[0]
+    assert "curl exit 22" in alertas[0]
+    assert "ROLLBACK a v1 no pudo completarse" in alertas[1]
+    assert "Motivo: backend: falló" in alertas[1]
+    assert "/api/ops/health/ready" not in alertas[1]
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v2"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert not _hay(host.llamadas(), r"purge_expired_data|retention")
 
 
 def test_fallo_del_rollback_reporta_su_propio_error_tras_fallo_de_current(
