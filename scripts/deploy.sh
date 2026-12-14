@@ -945,7 +945,7 @@ cmd_deploy() {
         fi
       fi
       ;;
-    2) causa="el borde no recargo despues de renovar el frontend" ;;
+    2) causa="$DEPLOY_FRONTEND_SERVICE: nginx -t o reload fallo despues de bajar la replica vieja" ;;
     *) causa="${DEPLOY_ROLLOUT_FAILURE:-el frontend nuevo no quedo sano}" ;;
   esac
 

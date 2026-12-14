@@ -622,7 +622,10 @@ def test_un_contenedor_unhealthy_hace_fallar_la_compuerta(host: Host) -> None:
 
 def test_manual_rollback_alerta_causa_health_check_sin_secretos(host: Host) -> None:
     _con_previous(host, actual="v2", previa="v1")
-    health_url = "https://health.example.com/api/ops/health/ready?token=top-secret"
+    health_url = (
+        "https://synthetic-user:synthetic-pass@health.example.com/"
+        "api/ops/health/ready?token=synthetic-query#synthetic-fragment"
+    )
 
     resultado = host.correr(
         "deploy.sh",
@@ -632,13 +635,20 @@ def test_manual_rollback_alerta_causa_health_check_sin_secretos(host: Host) -> N
         **_BASE_DEPLOY,
     )
 
-    alertas = resultado.stderr.split("ALERTA:")[1:]
+    alertas = re.findall(r"ALERTA:[^\r\n]*", resultado.stderr)
     assert resultado.returncode == 2, resultado.stderr
     assert len(alertas) == 1, alertas
     assert "chequeos fallidos" in alertas[0].lower()
     assert "/api/ops/health/ready" in alertas[0]
     assert "curl exit 22" in alertas[0]
-    assert "top-secret" not in resultado.stderr
+    for secreto in (
+        "synthetic-user",
+        "synthetic-pass",
+        "synthetic-query",
+        "synthetic-fragment",
+    ):
+        assert secreto not in alertas[0]
+        assert secreto not in resultado.stderr
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
     assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
     assert not _hay(host.llamadas(), r"purge_expired_data|retention")
@@ -1522,13 +1532,8 @@ def test_un_borde_que_no_recarga_tras_el_frontend_lo_dice_en_la_alerta(
     )
 
     assert resultado.returncode != 0
-    assert (
-        "ALERTA: deploy v2: el borde no recargo despues de renovar el frontend, "
-        "rollback a v1" in resultado.stderr
-    )
-    assert "nginx -t o reload fallo despues de bajar la replica vieja" in (
-        resultado.stderr
-    )
+    alertas = re.findall(r"ALERTA:[^\r\n]*", resultado.stderr)
+    assert "nginx -t o reload fallo despues de bajar la replica vieja" in alertas[0]
 
 
 def test_rollback_renueva_el_frontend_sin_corte(host: Host) -> None:
