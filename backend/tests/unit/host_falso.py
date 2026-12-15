@@ -216,6 +216,11 @@ if [ "$1" = compose ]; then
 ' "${FAKE_RABBIT_ALARMS-$sin_alarmas}"
         exit "${FAKE_RABBIT_EXIT:-0}"
       fi
+      # FAKE_NGINX_FALLA_EN=<version>: nginx -t/reload fallan solo mientras
+      # se despliega esa version (el deploy falla y el rollback recarga bien).
+      if [ -n "${FAKE_NGINX_FALLA_EN:-}" ] && [ "$FAKE_NGINX_FALLA_EN" = "${APP_VERSION:-}" ]; then
+        exit 1
+      fi
       exit "${FAKE_NGINX_EXIT:-0}" ;;
     logs) cat "$FAKE_DIR/nginx.log" 2>/dev/null; exit 0 ;;
     *) exit 0 ;;

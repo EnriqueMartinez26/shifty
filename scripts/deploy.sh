@@ -124,6 +124,9 @@ cd "$SHIFTY_DIR"
 estado_dir="$SHIFTY_DIR/.deploy"
 lock="$estado_dir/lock"
 DEPLOY_GATE_FAILURE=""
+# Causa de un paso posterior al rollout (recarga del borde, resto de la app).
+# Se reinicia en cada intento para no mezclar la del deploy con la del rollback.
+DEPLOY_STEP_FAILURE=""
 
 # --- utilidades -------------------------------------------------------------
 
@@ -486,6 +489,14 @@ recargar_nginx() {
   docker compose exec -T nginx nginx -s reload || return 1
 }
 
+# La recarga final del deploy y del rollback: deja la causa para la alerta.
+recargar_borde() {
+  recargar_nginx && return 0
+  DEPLOY_STEP_FAILURE="nginx -t o reload del borde fallo despues de renovar los servicios"
+  log "$DEPLOY_STEP_FAILURE"
+  return 1
+}
+
 # Replicas nuevas al lado de las viejas; las viejas se bajan solo cuando las
 # nuevas estan sanas. Verificado con Compose v5.5: `--no-recreate --scale`
 # crea las que faltan con la configuracion nueva y deja las existentes.
@@ -717,7 +728,8 @@ frontend_gradual() {
   # momento; proxy_connect_timeout 2s (nginx.prod.conf) cubre los requests
   # que lleguen antes.
   if ! recargar_nginx; then
-    log "$DEPLOY_FRONTEND_SERVICE: nginx -t o reload fallo despues de bajar la replica vieja"
+    DEPLOY_STEP_FAILURE="$DEPLOY_FRONTEND_SERVICE: nginx -t o reload fallo despues de bajar la replica vieja"
+    log "$DEPLOY_STEP_FAILURE"
     return 2
   fi
 }
@@ -728,7 +740,11 @@ resto_de_la_app() {
     [ "$s" = "$DEPLOY_BACKEND_SERVICE" ] || [ "$s" = "$DEPLOY_FRONTEND_SERVICE" ] || resto+=("$s")
   done
   [ "${#resto[@]}" -gt 0 ] || return 0
-  docker compose up -d --no-deps --no-build --remove-orphans "${resto[@]}" || return 1
+  if ! docker compose up -d --no-deps --no-build --remove-orphans "${resto[@]}"; then
+    DEPLOY_STEP_FAILURE="resto de la app: docker compose up fallo (${resto[*]})"
+    log "$DEPLOY_STEP_FAILURE"
+    return 1
+  fi
 }
 
 # Cada `imagen:tag` que va a correr tiene que estar local: sin esto, un pull
@@ -846,6 +862,7 @@ desplegar_version() {
   DEPLOY_MARKER_FAILURE=""
   DEPLOY_ROLLOUT_FAILURE=""
   DEPLOY_GATE_FAILURE=""
+  DEPLOY_STEP_FAILURE=""
   export APP_VERSION="$version"
   # shellcheck disable=SC2086
   docker compose pull $DEPLOY_SERVICES || log "$etiqueta: pull fallo; sigo solo si las imagenes de $version estan locales"
@@ -862,7 +879,7 @@ desplegar_version() {
   backend_gradual || return 1
   frontend_gradual || return 1
   resto_de_la_app || return 1
-  recargar_nginx || return 1
+  recargar_borde || return 1
   if ! publicar_marcador current "$version"; then
     log "$etiqueta: $DEPLOY_MARKER_FAILURE; el marcador anterior queda intacto"
     return 1
@@ -882,7 +899,7 @@ cmd_rollback() {
     return 0
   fi
   [ "$codigo" = 2 ] && return 2
-  local motivo="${DEPLOY_MARKER_FAILURE:-${DEPLOY_ROLLOUT_FAILURE:-${DEPLOY_GATE_FAILURE:-falló el rollout o la compuerta del rollback}}}"
+  local motivo="${DEPLOY_MARKER_FAILURE:-${DEPLOY_ROLLOUT_FAILURE:-${DEPLOY_STEP_FAILURE:-${DEPLOY_GATE_FAILURE:-falló el rollout o la compuerta del rollback}}}}"
   local marcador_current marcador_previous estado_backend estado_frontend
   marcador_current="$(head -n 1 "$estado_dir/current" 2>/dev/null || echo '(ninguno)')"
   marcador_previous="$(head -n 1 "$estado_dir/previous" 2>/dev/null || echo '(ninguno)')"
@@ -934,7 +951,7 @@ cmd_deploy() {
   frontend_gradual || codigo_front=$?
   case "$codigo_front" in
     0)
-      if resto_de_la_app && recargar_nginx; then
+      if resto_de_la_app && recargar_borde; then
         if ! publicar_marcador current "$nueva"; then
           causa="$DEPLOY_MARKER_FAILURE; la versión nueva ya quedó aplicada y se intentará rollback"
         elif compuerta; then
@@ -943,9 +960,11 @@ cmd_deploy() {
         else
           causa="${DEPLOY_GATE_FAILURE:-fallo la compuerta}"
         fi
+      else
+        causa="${DEPLOY_STEP_FAILURE:-fallo el resto de la app o la recarga del borde}"
       fi
       ;;
-    2) causa="$DEPLOY_FRONTEND_SERVICE: nginx -t o reload fallo despues de bajar la replica vieja" ;;
+    2) causa="${DEPLOY_STEP_FAILURE:-$DEPLOY_FRONTEND_SERVICE: nginx -t o reload fallo despues de bajar la replica vieja}" ;;
     *) causa="${DEPLOY_ROLLOUT_FAILURE:-el frontend nuevo no quedo sano}" ;;
   esac
 

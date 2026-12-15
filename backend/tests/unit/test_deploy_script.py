@@ -1536,6 +1536,104 @@ def test_un_borde_que_no_recarga_tras_el_frontend_lo_dice_en_la_alerta(
     assert "nginx -t o reload fallo despues de bajar la replica vieja" in alertas[0]
 
 
+# Revision de #371 (2026-12-14): la alerta del deploy ya nombraba la recarga
+# fallida del frontend, pero la del rollback automatico decia "falló el rollout
+# o la compuerta del rollback", y un fallo del resto de la app o de la recarga
+# final salia como "fallo la compuerta".
+def test_recarga_del_frontend_fallida_se_explica_en_deploy_y_en_rollback(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    resultado = host.correr(
+        "deploy.sh", "deploy", APP_VERSION="v2", FAKE_NGINX_EXIT="1", **_BASE_DEPLOY
+    )
+
+    alertas = re.findall(r"ALERTA:[^\r\n]*", resultado.stderr)
+    assert resultado.returncode == 2, resultado.stderr
+    assert len(alertas) == 2, alertas
+    deploy, rollback = alertas
+    assert (
+        "deploy v2: frontend: nginx -t o reload fallo despues de bajar la replica "
+        "vieja, rollback a v1" in deploy
+    )
+    assert "ROLLBACK a v1 no pudo completarse" in rollback
+    assert (
+        "Motivo: frontend: nginx -t o reload fallo despues de bajar la replica vieja."
+        in rollback
+    )
+    assert "compuerta" not in rollback
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+
+
+def test_el_rollback_no_hereda_la_causa_de_recarga_del_deploy(host: Host) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_NGINX_FALLA_EN="v2",
+        FAKE_CURL_EXIT="22",
+        **_BASE_DEPLOY,
+    )
+
+    alertas = re.findall(r"ALERTA:[^\r\n]*", resultado.stderr)
+    assert resultado.returncode == 2, resultado.stderr
+    assert len(alertas) == 2, alertas
+    deploy, rollback = alertas
+    assert "nginx -t o reload fallo despues de bajar la replica vieja" in deploy
+    assert "Motivo: compuerta HTTP:" in rollback
+    assert "nginx" not in rollback.split("Marcadores:")[0]
+
+
+def test_un_fallo_del_resto_de_la_app_no_se_reporta_como_compuerta(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    resultado = host.correr(
+        "deploy.sh", "deploy", APP_VERSION="v2", FAKE_UP_EXIT="1", **_BASE_DEPLOY
+    )
+
+    alertas = re.findall(r"ALERTA:[^\r\n]*", resultado.stderr)
+    assert resultado.returncode == 2, resultado.stderr
+    assert len(alertas) == 2, alertas
+    deploy, rollback = alertas
+    assert "deploy v2: resto de la app: docker compose up fallo" in deploy
+    assert "compuerta" not in deploy
+    assert "Motivo: resto de la app: docker compose up fallo" in rollback
+    assert "compuerta" not in rollback
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+
+
+def test_un_fallo_de_la_recarga_final_no_se_reporta_como_compuerta(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    # Sin frontend no hay recarga intermedia: falla solo la recarga final.
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        DEPLOY_SERVICES="backend celery_worker",
+        FAKE_NGINX_EXIT="1",
+        **_BASE_DEPLOY,
+    )
+
+    alertas = re.findall(r"ALERTA:[^\r\n]*", resultado.stderr)
+    assert resultado.returncode == 2, resultado.stderr
+    assert len(alertas) == 2, alertas
+    deploy, rollback = alertas
+    assert "deploy v2: nginx -t o reload del borde fallo" in deploy
+    assert "compuerta" not in deploy
+    assert "Motivo: nginx -t o reload del borde fallo" in rollback
+    assert "compuerta" not in rollback
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+
+
 def test_rollback_renueva_el_frontend_sin_corte(host: Host) -> None:
     _preparar_deploy(host, actual="v2")
     (host.repo / ".deploy" / "previous").write_text("v1\n", encoding="utf-8")
