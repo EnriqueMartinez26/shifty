@@ -2718,11 +2718,7 @@ def test_manual_rollback_preflight_cases_preserve_state(
         extra = {"BACKUP_DIR": (blocked / "backups").as_posix()}
     if failure in {"services-query", "database-query"}:
         docker = host.raiz / "bin" / "docker"
-        command = (
-            "config --services"
-            if failure == "services-query"
-            else "ps -q db"
-        )
+        command = "config --services" if failure == "services-query" else "ps -q db"
         output = (
             "db redis_cache redis_state rabbitmq backend celery_worker "
             "celery_worker_interactive celery_beat frontend nginx"
