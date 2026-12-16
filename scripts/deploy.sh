@@ -1044,6 +1044,7 @@ case "${1:-deploy}" in
         "No hay version anterior en $estado_dir/previous (falta, esta vacio o su primera linea esta en blanco). No se eligio otra version y no se modificaron contenedores ni marcadores (current=$(head -n 1 "$estado_dir/current" 2>/dev/null || echo '(ninguno)')). Escalar antes de reintentar; no ejecutar retención."
       exit 2
     fi
+    export APP_VERSION
     preflight_fallido=0
     if [[ ! "$APP_VERSION" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
       salida_preflight="ERROR: rollback: .deploy/previous no contiene un tag valido de imagen"
