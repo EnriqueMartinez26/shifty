@@ -123,6 +123,10 @@ cd "$SHIFTY_DIR"
 
 estado_dir="$SHIFTY_DIR/.deploy"
 lock="$estado_dir/lock"
+DEPLOY_GATE_FAILURE=""
+# Causa de un paso posterior al rollout (recarga del borde, resto de la app).
+# Se reinicia en cada intento para no mezclar la del deploy con la del rollback.
+DEPLOY_STEP_FAILURE=""
 
 # --- utilidades -------------------------------------------------------------
 
@@ -485,6 +489,14 @@ recargar_nginx() {
   docker compose exec -T nginx nginx -s reload || return 1
 }
 
+# La recarga final del deploy y del rollback: deja la causa para la alerta.
+recargar_borde() {
+  recargar_nginx && return 0
+  DEPLOY_STEP_FAILURE="nginx -t o reload del borde fallo despues de renovar los servicios"
+  log "$DEPLOY_STEP_FAILURE"
+  return 1
+}
+
 # Replicas nuevas al lado de las viejas; las viejas se bajan solo cuando las
 # nuevas estan sanas. Verificado con Compose v5.5: `--no-recreate --scale`
 # crea las que faltan con la configuracion nueva y deja las existentes.
@@ -716,7 +728,8 @@ frontend_gradual() {
   # momento; proxy_connect_timeout 2s (nginx.prod.conf) cubre los requests
   # que lleguen antes.
   if ! recargar_nginx; then
-    log "$DEPLOY_FRONTEND_SERVICE: nginx -t o reload fallo despues de bajar la replica vieja"
+    DEPLOY_STEP_FAILURE="$DEPLOY_FRONTEND_SERVICE: nginx -t o reload fallo despues de bajar la replica vieja"
+    log "$DEPLOY_STEP_FAILURE"
     return 2
   fi
 }
@@ -727,7 +740,11 @@ resto_de_la_app() {
     [ "$s" = "$DEPLOY_BACKEND_SERVICE" ] || [ "$s" = "$DEPLOY_FRONTEND_SERVICE" ] || resto+=("$s")
   done
   [ "${#resto[@]}" -gt 0 ] || return 0
-  docker compose up -d --no-deps --no-build --remove-orphans "${resto[@]}" || return 1
+  if ! docker compose up -d --no-deps --no-build --remove-orphans "${resto[@]}"; then
+    DEPLOY_STEP_FAILURE="resto de la app: docker compose up fallo (${resto[*]})"
+    log "$DEPLOY_STEP_FAILURE"
+    return 1
+  fi
 }
 
 # Cada `imagen:tag` que va a correr tiene que estar local: sin esto, un pull
@@ -764,18 +781,36 @@ imagenes_locales() {
 # que no sea la de "sin alarmas" de 3.13.7 cuenta como alarma y la compuerta
 # falla cerrada.
 compuerta() {
-  local fallos=0 i url
+  local fallos=0 i url url_path curl_exit primer_fallo=""
+  DEPLOY_GATE_FAILURE=""
   for ((i = 1; i <= DEPLOY_GATE_CHECKS; i++)); do
     for url in $DEPLOY_HEALTH_URL $DEPLOY_SMOKE_URLS; do
-      if ! curl -fsS -o /dev/null -m 5 "$url"; then
+      if curl -fsS -o /dev/null -m 5 "$url"; then
+        :
+      else
+        curl_exit=$?
         fallos=$((fallos + 1))
-        log "compuerta: $url no respondio bien ($i/$DEPLOY_GATE_CHECKS)"
+        # Alertas y logs nunca incluyen el host, userinfo, query ni fragmento.
+        url_path="${url%%\?*}"
+        url_path="${url_path%%\#*}"
+        if [[ "$url_path" == *"://"* ]]; then
+          url_path="${url_path#*://}"
+          url_path="${url_path##*@}"
+        fi
+        if [[ "$url_path" == */* ]]; then
+          url_path="/${url_path#*/}"
+        else
+          url_path="/"
+        fi
+        [ -n "$primer_fallo" ] || primer_fallo="$url_path (curl exit $curl_exit)"
+        log "compuerta: $url_path no respondio bien (curl exit $curl_exit; $i/$DEPLOY_GATE_CHECKS)"
       fi
     done
     sleep "$DEPLOY_GATE_INTERVAL"
   done
   if [ "$fallos" -gt "$DEPLOY_GATE_MAX_FAILURES" ]; then
-    log "compuerta: $fallos chequeos fallidos (maximo $DEPLOY_GATE_MAX_FAILURES)"
+    DEPLOY_GATE_FAILURE="compuerta HTTP: $fallos chequeos fallidos (maximo $DEPLOY_GATE_MAX_FAILURES); ruta fallida: $primer_fallo"
+    log "compuerta: $DEPLOY_GATE_FAILURE"
     return 1
   fi
 
@@ -786,7 +821,8 @@ compuerta() {
     enfermos="$(docker inspect -f '{{.Name}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' $ids |
       awk '$2 == "unhealthy" { sub("^/", "", $1); print $1 }' | tr '\n' ' ')"
     if [ -n "${enfermos// /}" ]; then
-      log "compuerta: contenedores unhealthy: $enfermos"
+      DEPLOY_GATE_FAILURE="contenedores unhealthy: $enfermos"
+      log "compuerta: $DEPLOY_GATE_FAILURE"
       return 1
     fi
   fi
@@ -795,11 +831,13 @@ compuerta() {
   # publicadores: el OTP y los jobs se quedan esperando aunque /ready conteste.
   local alarmas
   if ! alarmas="$(docker compose exec -T rabbitmq rabbitmq-diagnostics -q alarms --formatter json 2>&1)"; then
+    DEPLOY_GATE_FAILURE="no se pudieron consultar las alarmas de rabbitmq"
     log "compuerta: no se pudo consultar las alarmas de rabbitmq: $alarmas"
     return 1
   fi
   alarmas="$(printf '%s' "$alarmas" | tr -d '[:space:]')"
   if ! rabbitmq_sin_alarmas "$alarmas"; then
+    DEPLOY_GATE_FAILURE="rabbitmq tiene alarmas activas o una salida que no se entiende"
     log "compuerta: rabbitmq tiene alarmas activas (o una salida que no se entiende): $alarmas"
     return 1
   fi
@@ -809,7 +847,8 @@ compuerta() {
   total="$(printf '%s\n' "$lineas" | grep -c '"s":' || true)"
   errores="$(printf '%s\n' "$lineas" | grep -cE '"s":"?5[0-9]{2}' || true)"
   if [ "$errores" -ge "$DEPLOY_GATE_MIN_5XX" ] && [ $((errores * 1000)) -gt $((total * 5)) ]; then
-    log "compuerta: 5xx $errores de $total en $DEPLOY_GATE_LOG_WINDOW (> 0,5 %)"
+    DEPLOY_GATE_FAILURE="5xx $errores de $total en $DEPLOY_GATE_LOG_WINDOW (> 0,5 %)"
+    log "compuerta: $DEPLOY_GATE_FAILURE"
     return 1
   fi
   log "compuerta: ok ($fallos fallos sueltos, 5xx $errores/$total)"
@@ -822,6 +861,8 @@ desplegar_version() {
   local version="$1" etiqueta="$2"
   DEPLOY_MARKER_FAILURE=""
   DEPLOY_ROLLOUT_FAILURE=""
+  DEPLOY_GATE_FAILURE=""
+  DEPLOY_STEP_FAILURE=""
   export APP_VERSION="$version"
   # shellcheck disable=SC2086
   docker compose pull $DEPLOY_SERVICES || log "$etiqueta: pull fallo; sigo solo si las imagenes de $version estan locales"
@@ -838,7 +879,7 @@ desplegar_version() {
   backend_gradual || return 1
   frontend_gradual || return 1
   resto_de_la_app || return 1
-  recargar_nginx || return 1
+  recargar_borde || return 1
   if ! publicar_marcador current "$version"; then
     log "$etiqueta: $DEPLOY_MARKER_FAILURE; el marcador anterior queda intacto"
     return 1
@@ -858,7 +899,7 @@ cmd_rollback() {
     return 0
   fi
   [ "$codigo" = 2 ] && return 2
-  local motivo="${DEPLOY_MARKER_FAILURE:-${DEPLOY_ROLLOUT_FAILURE:-falló el rollout o la compuerta del rollback}}"
+  local motivo="${DEPLOY_MARKER_FAILURE:-${DEPLOY_ROLLOUT_FAILURE:-${DEPLOY_STEP_FAILURE:-${DEPLOY_GATE_FAILURE:-falló el rollout o la compuerta del rollback}}}}"
   local marcador_current marcador_previous estado_backend estado_frontend
   marcador_current="$(head -n 1 "$estado_dir/current" 2>/dev/null || echo '(ninguno)')"
   marcador_previous="$(head -n 1 "$estado_dir/previous" 2>/dev/null || echo '(ninguno)')"
@@ -910,16 +951,20 @@ cmd_deploy() {
   frontend_gradual || codigo_front=$?
   case "$codigo_front" in
     0)
-      if resto_de_la_app && recargar_nginx; then
+      if resto_de_la_app && recargar_borde; then
         if ! publicar_marcador current "$nueva"; then
           causa="$DEPLOY_MARKER_FAILURE; la versión nueva ya quedó aplicada y se intentará rollback"
         elif compuerta; then
           log "deploy: ok, corre $nueva"
           return 0
+        else
+          causa="${DEPLOY_GATE_FAILURE:-fallo la compuerta}"
         fi
+      else
+        causa="${DEPLOY_STEP_FAILURE:-fallo el resto de la app o la recarga del borde}"
       fi
       ;;
-    2) causa="el borde no recargo despues de renovar el frontend" ;;
+    2) causa="${DEPLOY_STEP_FAILURE:-$DEPLOY_FRONTEND_SERVICE: nginx -t o reload fallo despues de bajar la replica vieja}" ;;
     *) causa="${DEPLOY_ROLLOUT_FAILURE:-el frontend nuevo no quedo sano}" ;;
   esac
 

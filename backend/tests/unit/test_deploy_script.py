@@ -561,7 +561,9 @@ def test_compuerta_fallida_en_un_redeploy_no_hace_rollback_y_conserva_previous(
     )
 
     assert resultado.returncode == 1
-    assert "ALERTA: deploy v2: fallo la compuerta en un redeploy" in resultado.stderr
+    assert "ALERTA: deploy v2: compuerta HTTP:" in resultado.stderr
+    assert "chequeos fallidos" in resultado.stderr
+    assert "/api/ops/health/ready" in resultado.stderr
     assert "make rollback" in resultado.stderr
     llamadas = host.llamadas()
     # Una sola ronda de backend: ni rollback a v2 ni a v1.
@@ -584,6 +586,8 @@ def test_compuerta_con_5xx_sobre_el_umbral_hace_rollback(host: Host) -> None:
 
     assert resultado.returncode != 0
     assert "5xx" in resultado.stderr
+    alertas = resultado.stderr.split("ALERTA:")[1:]
+    assert any("5xx 3 de 103" in alerta for alerta in alertas), alertas
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
 
 
@@ -612,6 +616,43 @@ def test_un_contenedor_unhealthy_hace_fallar_la_compuerta(host: Host) -> None:
 
     assert resultado.returncode != 0
     assert "unhealthy" in resultado.stderr
+    alertas = resultado.stderr.split("ALERTA:")[1:]
+    assert any("contenedores unhealthy:" in alerta for alerta in alertas), alertas
+
+
+def test_manual_rollback_alerta_causa_health_check_sin_secretos(host: Host) -> None:
+    _con_previous(host, actual="v2", previa="v1")
+    health_url = (
+        "https://synthetic-user:synthetic-pass@health.example.com/"
+        "api/ops/health/ready?token=synthetic-query#synthetic-fragment"
+    )
+
+    resultado = host.correr(
+        "deploy.sh",
+        "rollback",
+        DEPLOY_HEALTH_URL=health_url,
+        FAKE_CURL_EXIT="22",
+        **_BASE_DEPLOY,
+    )
+
+    alertas = re.findall(r"ALERTA:[^\r\n]*", resultado.stderr)
+    assert resultado.returncode == 2, resultado.stderr
+    assert len(alertas) == 1, alertas
+    assert "chequeos fallidos" in alertas[0].lower()
+    assert "/api/ops/health/ready" in alertas[0]
+    assert "curl exit 22" in alertas[0]
+    for secreto in (
+        "synthetic-user",
+        "synthetic-pass",
+        "synthetic-query",
+        "synthetic-fragment",
+    ):
+        assert secreto not in alertas[0]
+        assert secreto not in resultado.stderr
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert not _hay(host.llamadas(), r"purge_expired_data|retention")
+    assert not (host.repo / ".deploy" / "lock").exists()
 
 
 def test_rollback_usa_la_version_previa_y_nunca_migra(host: Host) -> None:
@@ -1491,13 +1532,106 @@ def test_un_borde_que_no_recarga_tras_el_frontend_lo_dice_en_la_alerta(
     )
 
     assert resultado.returncode != 0
+    alertas = re.findall(r"ALERTA:[^\r\n]*", resultado.stderr)
+    assert "nginx -t o reload fallo despues de bajar la replica vieja" in alertas[0]
+
+
+# Revision de #371 (2026-12-14): la alerta del deploy ya nombraba la recarga
+# fallida del frontend, pero la del rollback automatico decia "falló el rollout
+# o la compuerta del rollback", y un fallo del resto de la app o de la recarga
+# final salia como "fallo la compuerta".
+def test_recarga_del_frontend_fallida_se_explica_en_deploy_y_en_rollback(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    resultado = host.correr(
+        "deploy.sh", "deploy", APP_VERSION="v2", FAKE_NGINX_EXIT="1", **_BASE_DEPLOY
+    )
+
+    alertas = re.findall(r"ALERTA:[^\r\n]*", resultado.stderr)
+    assert resultado.returncode == 2, resultado.stderr
+    assert len(alertas) == 2, alertas
+    deploy, rollback = alertas
     assert (
-        "ALERTA: deploy v2: el borde no recargo despues de renovar el frontend, "
-        "rollback a v1" in resultado.stderr
+        "deploy v2: frontend: nginx -t o reload fallo despues de bajar la replica "
+        "vieja, rollback a v1" in deploy
     )
-    assert "nginx -t o reload fallo despues de bajar la replica vieja" in (
-        resultado.stderr
+    assert "ROLLBACK a v1 no pudo completarse" in rollback
+    assert (
+        "Motivo: frontend: nginx -t o reload fallo despues de bajar la replica vieja."
+        in rollback
     )
+    assert "compuerta" not in rollback
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+
+
+def test_el_rollback_no_hereda_la_causa_de_recarga_del_deploy(host: Host) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_NGINX_FALLA_EN="v2",
+        FAKE_CURL_EXIT="22",
+        **_BASE_DEPLOY,
+    )
+
+    alertas = re.findall(r"ALERTA:[^\r\n]*", resultado.stderr)
+    assert resultado.returncode == 2, resultado.stderr
+    assert len(alertas) == 2, alertas
+    deploy, rollback = alertas
+    assert "nginx -t o reload fallo despues de bajar la replica vieja" in deploy
+    assert "Motivo: compuerta HTTP:" in rollback
+    assert "nginx" not in rollback.split("Marcadores:")[0]
+
+
+def test_un_fallo_del_resto_de_la_app_no_se_reporta_como_compuerta(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    resultado = host.correr(
+        "deploy.sh", "deploy", APP_VERSION="v2", FAKE_UP_EXIT="1", **_BASE_DEPLOY
+    )
+
+    alertas = re.findall(r"ALERTA:[^\r\n]*", resultado.stderr)
+    assert resultado.returncode == 2, resultado.stderr
+    assert len(alertas) == 2, alertas
+    deploy, rollback = alertas
+    assert "deploy v2: resto de la app: docker compose up fallo" in deploy
+    assert "compuerta" not in deploy
+    assert "Motivo: resto de la app: docker compose up fallo" in rollback
+    assert "compuerta" not in rollback
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
+
+
+def test_un_fallo_de_la_recarga_final_no_se_reporta_como_compuerta(
+    host: Host,
+) -> None:
+    _preparar_deploy(host, actual="v1")
+
+    # Sin frontend no hay recarga intermedia: falla solo la recarga final.
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        DEPLOY_SERVICES="backend celery_worker",
+        FAKE_NGINX_EXIT="1",
+        **_BASE_DEPLOY,
+    )
+
+    alertas = re.findall(r"ALERTA:[^\r\n]*", resultado.stderr)
+    assert resultado.returncode == 2, resultado.stderr
+    assert len(alertas) == 2, alertas
+    deploy, rollback = alertas
+    assert "deploy v2: nginx -t o reload del borde fallo" in deploy
+    assert "compuerta" not in deploy
+    assert "Motivo: nginx -t o reload del borde fallo" in rollback
+    assert "compuerta" not in rollback
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
 
 
 def test_rollback_renueva_el_frontend_sin_corte(host: Host) -> None:
@@ -1794,6 +1928,11 @@ def test_rabbitmq_con_alarmas_o_ilegible_hace_fallar_la_compuerta(
 
     assert resultado.returncode != 0
     assert "rabbitmq tiene alarmas activas" in resultado.stderr
+    alertas = resultado.stderr.split("ALERTA:")[1:]
+    assert any(
+        "rabbitmq" in alerta.lower() and "alarmas" in alerta.lower()
+        for alerta in alertas
+    ), alertas
     assert (host.repo / ".deploy" / "current").read_text().strip() == "v1"
 
 
@@ -2142,6 +2281,35 @@ def test_fallo_publicando_current_intenta_rollback_y_conserva_marcadores(
         container_id.endswith("-v1")
         for container_id in (host.fake / "frontend_ids").read_text().split()
     )
+
+
+def test_automatic_rollback_preserva_causas_distintas_de_compuerta_y_rollout(
+    host: Host,
+) -> None:
+    _con_previous(host, actual="v1", previa="v0")
+
+    resultado = host.correr(
+        "deploy.sh",
+        "deploy",
+        APP_VERSION="v2",
+        FAKE_CURL_EXIT="22",
+        FAKE_STOP_FAIL_ID="new4-v2",
+        FAKE_RUNNING_VERSION="v1",
+        **_BASE_DEPLOY,
+    )
+
+    alertas = resultado.stderr.split("ALERTA:")[1:]
+    assert resultado.returncode == 2, resultado.stderr
+    assert len(alertas) == 2, alertas
+    assert "chequeos fallidos" in alertas[0].lower()
+    assert "/api/ops/health/ready" in alertas[0]
+    assert "curl exit 22" in alertas[0]
+    assert "ROLLBACK a v1 no pudo completarse" in alertas[1]
+    assert "Motivo: backend: falló" in alertas[1]
+    assert "/api/ops/health/ready" not in alertas[1]
+    assert (host.repo / ".deploy" / "current").read_text().strip() == "v2"
+    assert (host.repo / ".deploy" / "previous").read_text().strip() == "v1"
+    assert not _hay(host.llamadas(), r"purge_expired_data|retention")
 
 
 def test_fallo_del_rollback_reporta_su_propio_error_tras_fallo_de_current(
