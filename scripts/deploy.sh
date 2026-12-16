@@ -435,14 +435,21 @@ preflight() {
   docker compose config -q || die "preflight: docker compose config no valida (COMPOSE_FILE en el .env del servidor?)"
 
   local servicios s
-  servicios=" $(docker compose config --services | tr '\n' ' ') "
+  if ! servicios="$(docker compose config --services | tr '\n' ' ')"; then
+    die "preflight: no se pudieron listar los servicios de docker compose"
+  fi
+  servicios=" $servicios "
   for s in $DEPLOY_SERVICES; do
     case "$servicios" in
       *" $s "*) ;;
       *) die "preflight: el servicio $s no existe en el compose; ajustar DEPLOY_SERVICES" ;;
     esac
   done
-  if [ -z "$(docker compose ps -q db)" ]; then
+  local base
+  if ! base="$(docker compose ps -q db)"; then
+    die "preflight: no se pudo confirmar que db esta corriendo; revisar docker compose ps -q db"
+  fi
+  if [ -z "$base" ]; then
     die "preflight: la base (servicio db) no esta corriendo; el deploy no la levanta (--no-deps)"
   fi
   [ -n "$DEPLOY_HEALTH_URL" ] || die "preflight: falta DOMAIN (o DEPLOY_HEALTH_URL) para la compuerta"
@@ -1037,13 +1044,16 @@ case "${1:-deploy}" in
         "No hay version anterior en $estado_dir/previous (falta, esta vacio o su primera linea esta en blanco). No se eligio otra version y no se modificaron contenedores ni marcadores (current=$(head -n 1 "$estado_dir/current" 2>/dev/null || echo '(ninguno)')). Escalar antes de reintentar; no ejecutar retención."
       exit 2
     fi
-    export APP_VERSION
-    salida_preflight=""
-    estado_backend=""
-    estado_frontend=""
-    if salida_preflight="$( (trap - EXIT; preflight 0) 2>&1)"; then
+    preflight_fallido=0
+    if [[ ! "$APP_VERSION" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+      salida_preflight="ERROR: rollback: .deploy/previous no contiene un tag valido de imagen"
+      preflight_fallido=1
+    elif salida_preflight="$( (trap - EXIT; preflight 0) 2>&1)"; then
       [ -z "$salida_preflight" ] || printf '%s\n' "$salida_preflight" >&2
     else
+      preflight_fallido=1
+    fi
+    if [ "$preflight_fallido" = 1 ]; then
       estado_backend="$(describir_estado_servicio "$DEPLOY_BACKEND_SERVICE")"
       estado_frontend="$(describir_estado_servicio "$DEPLOY_FRONTEND_SERVICE")"
       alert "deploy: ROLLBACK manual detenido por preflight" \
