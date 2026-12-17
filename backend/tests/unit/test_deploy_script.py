@@ -2678,3 +2678,81 @@ def test_backup_dir_que_no_se_puede_crear_sugiere_root_deploy_0750(
 
     assert resultado.returncode != 0
     assert "install -d -o root -g deploy -m 0750" in resultado.stderr
+
+
+# Regression matrix from PR #357, evaluated against main's manual rollback path.
+@pytest.mark.parametrize(
+    ("failure", "extra", "cause"),
+    [
+        ("missing", {}, ".deploy/previous"),
+        ("empty", {}, ".deploy/previous"),
+        ("unreadable", {}, ".deploy/previous"),
+        ("invalid", {}, "tag valido"),
+        ("compose-file", {"COMPOSE_FILE": "docker-compose.yml"}, "COMPOSE_FILE"),
+        ("version", {"FAKE_COMPOSE_VERSION": "2.23.3"}, "2.24"),
+        ("config", {"FAKE_CONFIG_EXIT": "1"}, "config no valida"),
+        ("services", {"FAKE_SERVICES": "db backend nginx"}, "celery_worker"),
+        ("database", {"FAKE_DB_DOWN": "1"}, "db"),
+        ("health-url", {"DEPLOY_HEALTH_URL": "", "DOMAIN": ""}, "DOMAIN"),
+        ("backup-dir", {}, "install -d"),
+        ("services-query", {}, "listar los servicios"),
+        ("database-query", {}, "confirmar que db"),
+    ],
+)
+def test_manual_rollback_preflight_cases_preserve_state(
+    host: Host, failure: str, extra: dict[str, str], cause: str
+) -> None:
+    _preparar_deploy(host, actual="v2")
+    previous = host.repo / ".deploy" / "previous"
+    if failure == "unreadable":
+        previous.mkdir()
+    elif failure != "missing":
+        previous.write_text(
+            {"empty": "", "invalid": "../v1\n"}.get(failure, "v1\n"),
+            encoding="utf-8",
+            newline="\n",
+        )
+    if failure == "backup-dir":
+        blocked = host.raiz / "not-a-directory"
+        blocked.write_text("blocked\n", encoding="utf-8", newline="\n")
+        extra = {"BACKUP_DIR": (blocked / "backups").as_posix()}
+    if failure in {"services-query", "database-query"}:
+        docker = host.raiz / "bin" / "docker"
+        command = "config --services" if failure == "services-query" else "ps -q db"
+        output = (
+            "db redis_cache redis_state rabbitmq backend celery_worker "
+            "celery_worker_interactive celery_beat frontend nginx"
+            if failure == "services-query"
+            else "dbid"
+        )
+        docker.write_text(
+            docker.read_text(encoding="utf-8").replace(
+                "#!/bin/sh\n",
+                f'#!/bin/sh\nif [ "$*" = "compose {command}" ]; then\n'
+                f'  printf "%s\\n" "{output}"; exit 9\nfi\n',
+                1,
+            ),
+            encoding="utf-8",
+            newline="\n",
+        )
+    state = host.repo / ".deploy"
+    tracked = [state / "current", host.fake / "backend_ids", host.fake / "frontend_ids"]
+    if previous.is_file():
+        tracked.append(previous)
+    before = {path: path.read_bytes() for path in tracked}
+    previous_exists = previous.exists()
+    previous_is_dir = previous.is_dir()
+
+    result = host.correr("deploy.sh", "rollback", **(_BASE_DEPLOY | extra))
+
+    assert result.returncode == 2, result.stderr
+    alerts = [line for line in result.stderr.splitlines() if "ALERTA:" in line]
+    assert len(alerts) == 1, result.stderr
+    assert "ROLLBACK manual" in alerts[0], alerts
+    assert cause in result.stderr, result.stderr
+    assert {path: path.read_bytes() for path in tracked} == before
+    assert previous.exists() == previous_exists
+    assert previous.is_dir() == previous_is_dir
+    assert not _hay(host.llamadas(), r"compose (pull|run|up|exec)")
+    assert not _hay(host.llamadas(), r"purge_expired_data|retention")
+    assert not (state / "lock").exists()
