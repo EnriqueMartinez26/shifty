@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 from pathlib import Path
@@ -12,6 +13,9 @@ from tests.unit.host_falso import BASH, REPO_ROOT
 
 
 HELPER = REPO_ROOT / "scripts" / "release-assets.sh"
+SOURCE_SHA = "a" * 40
+IMAGE_ID = "sha256:" + "b" * 64
+OCI_REF = "ghcr.io/example/frontend@sha256:" + "c" * 64
 
 
 def _helper(
@@ -349,3 +353,39 @@ def test_prepare_sets_directory_modes_under_restrictive_umask(tmp_path: Path) ->
     assert (store / "assets").stat().st_mode & 0o777 == 0o755
     assert (store / ".manifests").stat().st_mode & 0o777 == 0o700
     assert (store / ".staging").stat().st_mode & 0o777 == 0o700
+
+
+def test_release_id_binds_source_image_and_oci_digest(tmp_path: Path) -> None:
+    identities = [
+        (SOURCE_SHA, IMAGE_ID, OCI_REF),
+        ("d" * 40, IMAGE_ID, OCI_REF),
+        (SOURCE_SHA, "sha256:" + "d" * 64, OCI_REF),
+        (SOURCE_SHA, IMAGE_ID, OCI_REF[:-64] + "d" * 64),
+    ]
+    results = [_helper(tmp_path, "release-id", *identity) for identity in identities]
+
+    assert all(result.returncode == 0 for result in results)
+    assert len({result.stdout for result in results}) == len(identities)
+    expected = hashlib.sha256(
+        f"{SOURCE_SHA}\n{IMAGE_ID}\n{OCI_REF}\n".encode()
+    ).hexdigest()
+    assert results[0].stdout == f"build-{expected}\n"
+
+
+@pytest.mark.parametrize(
+    "source,image,ref",
+    [
+        ("short", IMAGE_ID, OCI_REF),
+        (SOURCE_SHA, "sha256:bad", OCI_REF),
+        (SOURCE_SHA, IMAGE_ID, "ghcr.io/example/frontend:latest"),
+        (SOURCE_SHA, IMAGE_ID, "namespace/frontend@sha256:" + "c" * 64),
+    ],
+)
+def test_release_id_rejects_unverifiable_identity(
+    tmp_path: Path, source: str, image: str, ref: str
+) -> None:
+    result = _helper(tmp_path, "release-id", source, image, ref)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "invalid" in result.stderr
