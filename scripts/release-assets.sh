@@ -19,8 +19,14 @@ EOF
 }
 
 normalize_store() {
-  local requested="$1" repo check_path
-  [[ "$requested" = /* || "$requested" =~ ^[A-Za-z]:/ ]] || die "asset store debe ser una ruta absoluta: $requested"
+  local requested="$1" repo check_path absolute=0
+  [[ "$requested" = /* ]] && absolute=1
+  # A drive-letter path is absolute only under Git Bash/Cygwin; on Linux
+  # `C:/x` is relative to the working directory.
+  case "${OSTYPE:-}" in
+    msys* | cygwin*) [[ "$requested" =~ ^[A-Za-z]:/ ]] && absolute=1 ;;
+  esac
+  [[ "$absolute" = 1 ]] || die "asset store debe ser una ruta absoluta: $requested"
   [[ "$requested" != *'/../'* && "$requested" != */.. ]] ||
     die "asset store no puede ser la raiz ni contener traversal: $requested"
   check_path="$(realpath -m -s -- "$requested")" ||
