@@ -599,20 +599,27 @@ def _import_build(
 
 
 @pytest.mark.parametrize(
-    "identity",
+    "source_sha,image_id,oci_ref",
     [
-        {"source_sha": "short"},
-        {"image_id": "latest"},
-        {"oci_ref": "ghcr.io/example/frontend:latest"},
+        ("short", IMAGE_ID, OCI_REF),
+        (SOURCE_SHA, "latest", OCI_REF),
+        (SOURCE_SHA, IMAGE_ID, "ghcr.io/example/frontend:latest"),
     ],
 )
 def test_import_build_rejects_invalid_identity_before_touching_store(
-    tmp_path: Path, identity: dict[str, str]
+    tmp_path: Path, source_sha: str, image_id: str, oci_ref: str
 ) -> None:
     store = tmp_path / "store"
     source = _build_source(tmp_path, "source")
 
-    result = _import_build(tmp_path, store, source, **identity)
+    result = _import_build(
+        tmp_path,
+        store,
+        source,
+        source_sha=source_sha,
+        image_id=image_id,
+        oci_ref=oci_ref,
+    )
 
     assert result.returncode == 1
     assert result.stdout == ""
