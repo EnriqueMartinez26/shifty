@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -554,4 +556,361 @@ def test_manifest_reader_rejects_private_asset_root(
     } == before
     assert public.stat().st_mode & 0o777 == 0o700
     assert not (store / ".staging").exists()
+    assert not (store / ".lock").exists()
+
+
+def _build_source(tmp_path: Path, name: str) -> Path:
+    source = tmp_path / name
+    source.mkdir()
+    (source / "app.js").write_bytes(b"shared content\n")
+    (source / "style.css").write_bytes(b"body {}\n")
+    return source
+
+
+def _published_bytes(store: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(store).as_posix(): path.read_bytes()
+        for folder in ("assets", ".manifests")
+        for path in (store / folder).rglob("*")
+        if path.is_file()
+    }
+
+
+def _import_build(
+    tmp_path: Path,
+    store: Path,
+    source: Path,
+    *,
+    source_sha: str = SOURCE_SHA,
+    image_id: str = IMAGE_ID,
+    oci_ref: str = OCI_REF,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    return _helper(
+        tmp_path,
+        "import-build",
+        store.as_posix(),
+        source_sha,
+        image_id,
+        oci_ref,
+        source.as_posix(),
+        env=env,
+    )
+
+
+@pytest.mark.parametrize(
+    "source_sha,image_id,oci_ref",
+    [
+        ("short", IMAGE_ID, OCI_REF),
+        (SOURCE_SHA, "latest", OCI_REF),
+        (SOURCE_SHA, IMAGE_ID, "ghcr.io/example/frontend:latest"),
+    ],
+)
+def test_import_build_rejects_invalid_identity_before_touching_store(
+    tmp_path: Path, source_sha: str, image_id: str, oci_ref: str
+) -> None:
+    store = tmp_path / "store"
+    source = _build_source(tmp_path, "source")
+
+    result = _import_build(
+        tmp_path,
+        store,
+        source,
+        source_sha=source_sha,
+        image_id=image_id,
+        oci_ref=oci_ref,
+    )
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "invalid" in result.stderr
+    assert not store.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+def test_import_build_is_idempotent_and_shares_identical_same_sha_assets(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "store"
+    source = _build_source(tmp_path, "source")
+    first = _import_build(tmp_path, store, source)
+    assert first.returncode == 0, first.stderr
+    first_id = first.stdout.strip()
+    before = _published_bytes(store)
+    inode = (store / "assets" / "app.js").stat().st_ino
+
+    repeated = _import_build(tmp_path, store, source)
+    assert repeated.returncode == 0, repeated.stderr
+    assert repeated.stdout == first.stdout
+    assert _published_bytes(store) == before
+
+    image = "sha256:" + "d" * 64
+    ref = OCI_REF[:-64] + "e" * 64
+    rebuilt = _import_build(tmp_path, store, source, image_id=image, oci_ref=ref)
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    assert rebuilt.stdout.strip() != first_id
+    assert (store / "assets" / "app.js").stat().st_ino == inode
+    assert {key: _published_bytes(store)[key] for key in before} == before
+    for release, expected_image, expected_ref in (
+        (first_id, IMAGE_ID, OCI_REF),
+        (rebuilt.stdout.strip(), image, ref),
+    ):
+        verified = _helper(
+            tmp_path, "verify", store.as_posix(), release, expected_image, expected_ref
+        )
+        assert verified.returncode == 0, verified.stderr
+    assert not list((store / ".staging").iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+@pytest.mark.parametrize("change", ["replace", "add", "remove", "rename", "disjoint"])
+def test_import_build_rejects_changed_inventory_for_same_sha_before_publication(
+    tmp_path: Path, change: str
+) -> None:
+    store = tmp_path / "store"
+    source = _build_source(tmp_path, "source")
+    first = _import_build(tmp_path, store, source)
+    assert first.returncode == 0, first.stderr
+    before = _published_bytes(store)
+    if change == "replace":
+        (source / "app.js").write_bytes(b"different bytes")
+    elif change == "add":
+        (source / "added.js").write_bytes(b"new bytes")
+    elif change == "remove":
+        (source / "app.js").unlink()
+    elif change == "rename":
+        (source / "app.js").rename(source / "renamed.js")
+    else:
+        for asset in source.iterdir():
+            asset.unlink()
+        (source / "unrelated.js").write_bytes(b"unrelated")
+
+    result = _import_build(tmp_path, store, source, image_id="sha256:" + "d" * 64)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert _published_bytes(store) == before
+    assert not list((store / ".staging").iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+def test_import_build_rejects_path_collision_across_source_shas(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    source = _build_source(tmp_path, "source")
+    assert _import_build(tmp_path, store, source).returncode == 0
+    before = _published_bytes(store)
+    (source / "app.js").write_bytes(b"different bytes")
+
+    result = _import_build(tmp_path, store, source, source_sha="e" * 40)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert _published_bytes(store) == before
+    assert not list((store / ".staging").iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+def test_import_build_failure_before_manifest_preserves_existing_release(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "store"
+    source = _build_source(tmp_path, "source")
+    assert _import_build(tmp_path, store, source).returncode == 0
+    before = _published_bytes(store)
+    (source / "new.js").write_bytes(b"new release")
+    hook = tmp_path / "failure.sh"
+    hook.write_text(
+        'ln() { case "${!#}" in *.manifest) return 71;; esac; command ln "$@"; }\n',
+        encoding="utf-8",
+    )
+
+    result = _import_build(
+        tmp_path, store, source, source_sha="e" * 40, env={"BASH_ENV": hook.as_posix()}
+    )
+
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert _published_bytes(store) == before
+    assert not list((store / ".staging").iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+def test_import_build_serializes_writers_and_publishes_manifest_last(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "store"
+    source = _build_source(tmp_path, "source")
+    ready, resume = tmp_path / "ready", tmp_path / "resume"
+    hook = tmp_path / "pause.sh"
+    hook.write_text(
+        'ln() { case "${!#}" in *.manifest)\n'
+        f' touch "{ready}"; while [ ! -e "{resume}" ]; do sleep 0.05; done;;\n'
+        ' esac; command ln "$@"; }\n',
+        encoding="utf-8",
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(
+            _import_build, tmp_path, store, source, env={"BASH_ENV": hook.as_posix()}
+        )
+        try:
+            for _ in range(100):
+                if ready.exists() or first.done():
+                    break
+                time.sleep(0.05)
+            assert ready.exists()
+            assert not list((store / ".manifests").iterdir())
+            second = pool.submit(_import_build, tmp_path, store, source)
+            time.sleep(0.1)
+            assert not second.done()
+        finally:
+            resume.touch()
+        assert first.result().returncode == 0
+        assert second.result().returncode == 0
+    assert len(list((store / ".manifests").iterdir())) == 1
+    assert not list((store / ".staging").iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+@pytest.mark.parametrize("failure", ["copy", "tamper", "fifo"])
+def test_import_build_copy_races_preserve_prior_release(
+    tmp_path: Path, failure: str
+) -> None:
+    store = tmp_path / "store"
+    source = _build_source(tmp_path, "source")
+    assert _import_build(tmp_path, store, source).returncode == 0
+    before = _published_bytes(store)
+    (source / "new.js").write_bytes(b"new release")
+    hooks = {
+        "copy": "dd() { return 74; }\n",
+        "tamper": 'dd() { command dd "$@"; printf changed >>"${2#of=}"; }\n',
+        "fifo": (
+            'dd() { file="${1#if=}"; rm -- "$file"; mkfifo -- "$file"; '
+            'command timeout 2 dd "$@"; }\n'
+        ),
+    }
+    hook = tmp_path / "copy-failure.sh"
+    hook.write_text(hooks[failure], encoding="utf-8")
+
+    result = _import_build(
+        tmp_path, store, source, source_sha="e" * 40, env={"BASH_ENV": hook.as_posix()}
+    )
+
+    assert result.returncode not in (0, 124)
+    assert result.stdout == ""
+    assert _published_bytes(store) == before
+    assert not list((store / ".staging").iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+@pytest.mark.parametrize("alias", ["symlink", "hardlink"])
+def test_import_build_rejects_lock_alias_without_mutating_existing_asset(
+    tmp_path: Path, alias: str
+) -> None:
+    store = tmp_path / "store"
+    source = _build_source(tmp_path, "source")
+    assert _import_build(tmp_path, store, source).returncode == 0
+    before = _published_bytes(store)
+    target = store / "assets" / "app.js"
+    mode = target.stat().st_mode
+    lock = store / ".lock"
+    lock.unlink()
+    if alias == "symlink":
+        lock.symlink_to(target)
+    else:
+        os.link(target, lock)
+
+    result = _import_build(tmp_path, store, source, source_sha="e" * 40)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert target.stat().st_mode == mode
+    assert _published_bytes(store) == before
+    assert not list((store / ".staging").iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+def test_import_build_preserves_distinct_sources_with_noncolliding_assets(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "store"
+    source = _build_source(tmp_path, "source")
+    first = _import_build(tmp_path, store, source)
+    assert first.returncode == 0, first.stderr
+    before = _published_bytes(store)
+    (source / "new.js").write_bytes(b"new release")
+
+    second = _import_build(tmp_path, store, source, source_sha="e" * 40)
+
+    assert second.returncode == 0, second.stderr
+    assert second.stdout != first.stdout
+    after = _published_bytes(store)
+    assert {key: after[key] for key in before} == before
+    assert (store / "assets" / "new.js").read_bytes() == b"new release"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+def test_import_build_rejects_legacy_manifest_without_oci_identity(
+    tmp_path: Path,
+) -> None:
+    store, _release, manifest = _manifest_fixture(tmp_path)
+    manifest.chmod(0o644)
+    manifest.write_bytes(
+        manifest.read_bytes()
+        .replace(b"shifty-assets-v2\n", b"shifty-assets-v1\n")
+        .replace(f"source_sha={SOURCE_SHA}\noci_ref={OCI_REF}\n".encode(), b"")
+    )
+    manifest.chmod(0o444)
+    before = _published_bytes(store)
+    source = _build_source(tmp_path, "source")
+
+    result = _import_build(tmp_path, store, source)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "legacy manifest does not record a source SHA" in result.stderr
+    assert _published_bytes(store) == before
+    assert not list((store / ".staging").iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Mutating import requires Linux flock")
+def test_import_build_rejects_unbound_legacy_inventory_before_publication(
+    tmp_path: Path,
+) -> None:
+    store, release, manifest = _manifest_fixture(tmp_path, legacy=True)
+    manifest.chmod(0o644)
+    manifest.write_bytes(
+        manifest.read_bytes().replace(
+            f"release={release}\n".encode(), f"release={SOURCE_SHA}\n".encode()
+        )
+    )
+    manifest.chmod(0o444)
+    manifest.rename(store / ".manifests" / f"{SOURCE_SHA}.manifest")
+    before = _published_bytes(store)
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "unrelated.js").write_bytes(b"different inventory")
+
+    result = _import_build(tmp_path, store, source)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert _published_bytes(store) == before
+    assert not list((store / ".staging").iterdir())
+
+
+def test_import_build_requires_flock_before_publishing(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    source = _build_source(tmp_path, "source")
+    hook = tmp_path / "no-flock.sh"
+    hook.write_text(
+        'command() { [ "$*" != "-v flock" ] || return 1; builtin command "$@"; }\n',
+        encoding="utf-8",
+    )
+
+    result = _import_build(tmp_path, store, source, env={"BASH_ENV": hook.as_posix()})
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "flock es obligatorio" in result.stderr
+    assert _published_bytes(store) == {}
     assert not (store / ".lock").exists()
