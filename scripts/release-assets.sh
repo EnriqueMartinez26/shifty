@@ -13,6 +13,7 @@ usage() {
 Usage: $0 <command> <args>
   store STORE
   prepare STORE
+  validate STORE ASSET_DIR
 EOF
   exit 1
 }
@@ -61,6 +62,45 @@ prepare_store() {
   STORE="$requested"
 }
 
+validate_source() {
+  local requested="$1" source file relative invalid hash count=0 total=0 size
+  # -s keeps symlink components visible after lexical normalization, including /./ aliases.
+  source="$(realpath -m -s -- "$requested")" || die "no pude normalizar directorio de assets: $requested"
+  [[ -d "$source" && ! -L "$source" ]] || die "directorio de assets invalido: $requested"
+  invalid="$(find -P "$source" -mindepth 1 ! -type d ! -type f -print -quit)"
+  [[ -z "$invalid" ]] || die "asset no regular o symlink rechazado: ${invalid#"$source"/}"
+  while IFS= read -r -d '' file; do
+    relative="${file#"$source"/}"
+    [[ "$relative" =~ ^[A-Za-z0-9._/+@-]+$ && "$relative" != /* &&
+      "$relative" != */ && "$relative" != *//* ]] || die "ruta de asset invalida: $relative"
+    local component
+    local IFS=/
+    local -a components=()
+    read -r -a components <<<"$relative"
+    for component in "${components[@]}"; do
+      [[ "$component" != . && "$component" != .. && "$component" != .* && -n "$component" ]] ||
+        die "ruta de asset invalida: $relative"
+    done
+    hash="$(sha256sum <"$file")"
+    hash="${hash%% *}"
+    size="$(wc -c <"$file" | tr -d '[:space:]')"
+    [[ "$hash" =~ ^[a-fA-F0-9]{64}$ && "$size" =~ ^[0-9]+$ ]] ||
+      die "no pude calcular hash/tamano de $relative"
+    total=$((total + size))
+    count=$((count + 1))
+  done < <(find -P "$source" -type f -print0 | LC_ALL=C sort -z)
+  [[ "$count" -gt 0 ]] || die "la imagen no contiene archivos en /usr/share/nginx/html/assets"
+  printf 'count=%s\ntotal=%s\n' "$count" "$total" >&2
+}
+
+cmd_validate() {
+  [[ "$#" = 2 ]] || usage
+  local store source
+  store="$(normalize_store "$1")"
+  validate_source "$2"
+  prepare_store "$store"
+}
+
 cmd_store() {
   [[ "$#" = 1 ]] || usage
   normalize_store "$1"
@@ -75,6 +115,9 @@ case "${1:-}" in
     [[ "$#" = 2 ]] || usage
     prepare_store "$2"
     printf '%s\n' "$STORE"
+    ;;
+  validate)
+    cmd_validate "${@:2}"
     ;;
   *) usage ;;
 esac
