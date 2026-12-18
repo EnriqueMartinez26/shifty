@@ -12,6 +12,15 @@ OCI `sha256` digest. Tags are not immutable identities. This command validates
 the identity's format; it does not inspect an image or prove that the image and
 reference belong together.
 
+## Manifest inspection
+
+`bash scripts/release-assets.sh identity STORE RELEASE_ID` verifies the manifest
+and its assets before printing the recorded identity. `verify STORE RELEASE_ID`
+checks integrity alone; to verify a v2 build against a selected artifact, pass
+both its `IMAGE_ID` and digest-pinned `OCI_REF` after the release ID. A v1 legacy
+manifest can be checked against an image ID, but it cannot attest an OCI
+reference that it does not record. Inspection does not publish or modify files.
+
 Future cleanup must preserve the build ID, source SHA, image ID, OCI digest
 reference, and the manifest's complete path/size/hash inventory for each
 protected build. Cleanup and retention policy are outside this slice.
