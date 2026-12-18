@@ -40,6 +40,37 @@ def test_store_rejects_relative_path_without_creating_it(tmp_path: Path) -> None
     assert not (tmp_path / "checkout" / "relative-store").exists()
 
 
+@pytest.mark.parametrize("subcommand", ["store", "prepare"])
+def test_drive_letter_path_is_rejected_on_linux_without_creating_it(
+    tmp_path: Path, subcommand: str
+) -> None:
+    # Review of #373 (2026-12-17): on Linux `C:/x` is a relative path, but it
+    # was accepted as absolute and `prepare C:/x` created the store under the
+    # working directory when that directory was outside the checkout.
+    if os.name == "nt" or BASH is None:
+        pytest.skip("Linux only: drive-letter paths are absolute under Git Bash")
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+
+    result = subprocess.run(
+        [BASH, str(HELPER), subcommand, "C:/x"],
+        cwd=work,
+        env={**os.environ, "SHIFTY_DIR": checkout.as_posix()},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "ruta absoluta" in result.stderr
+    assert not list(work.iterdir())
+    assert not list(checkout.iterdir())
+
+
 def test_store_rejects_dotdot_path_segments(tmp_path: Path) -> None:
     requested = (tmp_path / ".." / "outside-store").as_posix()
 
