@@ -21,6 +21,18 @@ both its `IMAGE_ID` and digest-pinned `OCI_REF` after the release ID. A v1 legac
 manifest can be checked against an image ID, but it cannot attest an OCI
 reference that it does not record. Inspection does not publish or modify files.
 
+## Immutable import
+
+`bash scripts/release-assets.sh import-build STORE SOURCE_SHA IMAGE_ID OCI_REF ASSET_DIR`
+validates the identity and source inventory, then serializes publication with
+the store lock. A source SHA may be reused only with the same complete inventory
+of paths, sizes, and hashes. Existing public paths are shared only when their
+bytes match; a conflicting path is never overwritten. The manifest is published
+after the staged assets have been verified. Reimporting the same build verifies
+the existing release instead of rewriting it. Import fails closed if the store
+contains a legacy manifest without a recorded source SHA: its inventory cannot
+be reliably associated with a source revision.
+
 Future cleanup must preserve the build ID, source SHA, image ID, OCI digest
 reference, and the manifest's complete path/size/hash inventory for each
 protected build. Cleanup and retention policy are outside this slice.
