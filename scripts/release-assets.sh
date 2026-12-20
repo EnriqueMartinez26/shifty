@@ -14,7 +14,9 @@ Usage: $0 <command> <args>
   store STORE
   prepare STORE
   validate STORE ASSET_DIR
-  import-build STORE SOURCE_SHA IMAGE_ID OCI_REF ASSET_DIR
+  capacity STORE MIN_FREE_BYTES ASSET_DIR [ASSET_DIR ...]
+  capacity-bytes STORE MIN_FREE_BYTES ASSET_BYTES [ASSET_BYTES ...]
+  import-build STORE SOURCE_SHA IMAGE_ID OCI_REF ASSET_DIR [MIN_FREE_BYTES]
   release-id SOURCE_SHA IMAGE_ID OCI_REF
   identity STORE RELEASE_ID
   verify STORE RELEASE_ID [IMAGE_ID [OCI_REF]]
@@ -23,7 +25,10 @@ SOURCE_SHA is a full Git SHA; IMAGE_ID is the Docker config ID.
 OCI_REF must be an explicit registry/repository@sha256:digest, never a tag.
 For v2, verify requires both IMAGE_ID and OCI_REF, or neither for integrity only.
 identity prints verified manifest fields. Neither command publishes assets.
-import-build publishes an immutable build and prints its release ID.
+capacity and capacity-bytes are advisory read-only preflights; they do not
+reserve space. import-build checks capacity under the store lock using
+MIN_FREE_BYTES or RELEASE_ASSET_MIN_FREE_BYTES (default 0) before copying new
+payload or publishing the manifest, and prints its release ID.
 EOF
   exit 1
 }
@@ -365,6 +370,130 @@ cleanup_import() {
   [[ -z "$IMPORT_PUBLISHED" ]] || rm -f -- "$IMPORT_PUBLISHED" 2>/dev/null || true
   [[ -z "$IMPORT_INVENTORY" ]] || rm -f -- "$IMPORT_INVENTORY" 2>/dev/null || true
   [[ -z "$IMPORT_CANDIDATE_INVENTORY" ]] || rm -f -- "$IMPORT_CANDIDATE_INVENTORY" 2>/dev/null || true
+  if [[ -n "$IMPORT_CREATED_DIRS" && -f "$IMPORT_CREATED_DIRS" ]]; then
+    if (( IMPORT_SUCCEEDED == 0 )); then
+      local -a created_dirs=()
+      local dir_path idx
+      mapfile -t created_dirs <"$IMPORT_CREATED_DIRS"
+      for (( idx=${#created_dirs[@]} - 1; idx >= 0; idx-- )); do
+        dir_path="${created_dirs[idx]}"
+        [[ -n "$dir_path" && -d "$dir_path" && ! -L "$dir_path" ]] || continue
+        rmdir -- "$dir_path" 2>/dev/null || true
+      done
+    fi
+    rm -f -- "$IMPORT_CREATED_DIRS" 2>/dev/null || true
+  fi
+}
+
+parse_nonneg_int() {
+  local raw="$1" label="$2" out_var="$3" stripped
+  [[ "$raw" =~ ^[0-9]+$ ]] || die "$label invalido: $raw"
+  stripped="${raw#"${raw%%[!0]*}"}"
+  [[ -n "$stripped" ]] || stripped=0
+  if (( ${#stripped} > 19 )) || {
+    (( ${#stripped} == 19 )) &&
+      (( 10#${stripped:0:10} > 9223372036 ||
+        (10#${stripped:0:10} == 9223372036 && 10#${stripped:10} > 854775807) ))
+  }; then
+    die "$label fuera de rango: $raw"
+  fi
+  printf -v "$out_var" '%s' "$stripped"
+}
+
+safe_add() {
+  local a="$1" b="$2" label="$3" out_var="$4"
+  (( a <= 9223372036854775807 - b )) || die "$label fuera de rango"
+  printf -v "$out_var" '%s' "$((a + b))"
+}
+
+available_bytes_for_path() {
+  local target="$1" out_var="$2" probe="$1" df_output free_kb max_kb
+  while [[ ! -e "$probe" && "$probe" != "/" ]]; do
+    probe="${probe%/*}"
+    [[ -n "$probe" ]] || probe="/"
+  done
+  [[ -d "$probe" && ! -L "$probe" ]] || die "no pude resolver directorio para espacio libre: $target"
+  df_output="$(df -Pk -- "$probe")" || die "no pude verificar el espacio libre del asset store"
+  free_kb="$(awk 'NR == 2 { print $4 }' <<<"$df_output")"
+  parse_nonneg_int "$free_kb" "espacio libre (KiB)" free_kb
+  max_kb=$((9223372036854775807 / 1024))
+  (( free_kb <= max_kb )) || die "espacio libre (bytes) fuera de rango"
+  printf -v "$out_var" '%s' "$((free_kb * 1024))"
+}
+
+check_capacity_budget() {
+  local target="$1" new_bytes="$2" min_free="$3" require_positive="$4" need free_bytes
+  safe_add "$new_bytes" "$min_free" "capacidad requerida" need
+  available_bytes_for_path "$target" free_bytes
+  if (( free_bytes < need )) || { (( require_positive == 1 )) && (( free_bytes == 0 )); }; then
+    die "espacio insuficiente en $target: disponibles=${free_bytes} bytes, requeridos=${need} bytes; no se eliminaran releases protegidos"
+  fi
+  printf 'release-assets: capacidad ok (%s bytes requeridos, %s disponibles)\n' "$need" "$free_bytes" >&2
+}
+
+PREFLIGHT_ENTRIES=""
+cleanup_preflight() {
+  [[ -z "$PREFLIGHT_ENTRIES" ]] || rm -f -- "$PREFLIGHT_ENTRIES" 2>/dev/null || true
+  PREFLIGHT_ENTRIES=""
+}
+
+cmd_capacity() {
+  local store min_free source hash size relative dest new_bytes=0
+  local -A seen_hash=() seen_size=()
+  store="$(normalize_store "$1")"
+  parse_nonneg_int "$2" "minimo de espacio libre" min_free
+  shift 2
+  [[ "$#" -gt 0 ]] || usage
+  if [[ -e "$store/assets" || -L "$store/assets" ]]; then
+    [[ -d "$store/assets" && ! -L "$store/assets" ]] ||
+      die "asset store invalido o con directorios symlink: $store"
+  fi
+  PREFLIGHT_ENTRIES=""
+  trap cleanup_preflight EXIT
+  trap_cleanup_signals
+  PREFLIGHT_ENTRIES="$(mktemp "${TMPDIR:-/tmp}/shifty-capacity.XXXXXX")" ||
+    die "no pude crear inventario temporal de capacidad"
+  for source in "$@"; do
+    validate_source "$source" "$PREFLIGHT_ENTRIES"
+  done
+  while IFS=$'\t' read -r hash size relative; do
+    valid_relative_path "$relative" || die "ruta de asset invalida: $relative"
+    parse_nonneg_int "$size" "tamano de asset" size
+    if [[ ${seen_hash[$relative]+present} ]]; then
+      [[ "${seen_hash[$relative],,}" = "${hash,,}" && "${seen_size[$relative]}" = "$size" ]] ||
+        die "colision de asset entre directorios fuente: $relative"
+      continue
+    fi
+    seen_hash["$relative"]="$hash"
+    seen_size["$relative"]="$size"
+    dest="$store/assets/$relative"
+    parent_is_safe "$store/assets" "$relative" || die "directorio de asset inseguro: $relative"
+    if [[ -e "$dest" || -L "$dest" ]]; then
+      check_existing_asset "$dest" "$hash" "$size" || die "colision de asset; no se sobreescribio: $relative"
+    else
+      safe_add "$new_bytes" "$size" "capacidad de payload nuevo" new_bytes
+    fi
+  done <"$PREFLIGHT_ENTRIES"
+  check_capacity_budget "$store" "$new_bytes" "$min_free" 0
+  cleanup_preflight
+  clear_cleanup_signals
+}
+
+cmd_capacity_bytes() {
+  local store min_free bytes total_bytes=0
+  store="$(normalize_store "$1")"
+  parse_nonneg_int "$2" "minimo de espacio libre" min_free
+  shift 2
+  [[ "$#" -gt 0 ]] || usage
+  if [[ -e "$store/assets" || -L "$store/assets" ]]; then
+    [[ -d "$store/assets" && ! -L "$store/assets" ]] ||
+      die "asset store invalido o con directorios symlink: $store"
+  fi
+  for bytes in "$@"; do
+    parse_nonneg_int "$bytes" "estimacion de bytes" bytes
+    safe_add "$total_bytes" "$bytes" "capacidad de payload" total_bytes
+  done
+  check_capacity_budget "$store" "$total_bytes" "$min_free" 0
 }
 
 enforce_source_inventory() {
@@ -391,8 +520,16 @@ enforce_source_inventory() {
 
 cmd_import() {
   local store="$1" release="$2" image_id="$3" source
-  local source_sha="${5:-}" oci_ref="${6:-}"
+  local source_sha="${5:-}" oci_ref="${6:-}" min_free_arg min_free new_bytes=0
   local entries expected manifest relative hash size dest temp parent
+  if [[ "$#" -ge 7 ]]; then
+    min_free_arg="$7"
+  elif [[ "${RELEASE_ASSET_MIN_FREE_BYTES+set}" ]]; then
+    min_free_arg="$RELEASE_ASSET_MIN_FREE_BYTES"
+  else
+    min_free_arg="0"
+  fi
+  parse_nonneg_int "$min_free_arg" "minimo de espacio libre" min_free
   source="$(realpath -m -s -- "$4")"
   valid_release "$release" || die "release invalido: $release"
   valid_image_id "$image_id" || die "image identity invalida: $image_id"
@@ -412,6 +549,7 @@ cmd_import() {
   IMPORT_TEMP=""
   IMPORT_INVENTORY=""
   IMPORT_CANDIDATE_INVENTORY=""
+  IMPORT_CREATED_DIRS=""
   IMPORT_SUCCEEDED=0
   trap cleanup_import EXIT
   trap_cleanup_signals
@@ -420,6 +558,7 @@ cmd_import() {
   expected="$(mktemp "$STORE/.staging/manifest.XXXXXX")"
   IMPORT_EXPECTED="$expected"
   IMPORT_PUBLISHED="$(mktemp "$STORE/.staging/published.XXXXXX")"
+  IMPORT_CREATED_DIRS="$(mktemp "$STORE/.staging/dirs.XXXXXX")"
   validate_source "$source" "$entries"
   [[ -z "$source_sha" ]] || enforce_source_inventory "$source_sha" "$entries"
   if [[ -e "$manifest" || -L "$manifest" ]]; then
@@ -442,8 +581,16 @@ cmd_import() {
     dest="$STORE/assets/$relative"
     if [[ -e "$dest" || -L "$dest" ]]; then
       check_existing_asset "$dest" "$hash" "$size" || die "colision de asset; no se sobreescribio: $relative"
+    else
+      parse_nonneg_int "$size" "tamano de asset" size
+      safe_add "$new_bytes" "$size" "capacidad de payload nuevo" new_bytes
     fi
   done <"$entries"
+
+  # Check space under the import lock after identifying truly new payload and
+  # before creating directories, copying files, or publishing the manifest.
+  # Staging and public paths share one hardlinked file, so count payload once.
+  check_capacity_budget "$STORE" "$new_bytes" "$min_free" 1
 
   while IFS=$'\t' read -r hash size relative; do
     dest="$STORE/assets/$relative"
@@ -456,7 +603,13 @@ cmd_import() {
       for component in "${components[@]}"; do
         current="$current/$component"
         [[ ! -L "$current" ]] || die "directorio de asset symlink rechazado: $current"
-        [[ -d "$current" ]] || mkdir -- "$current"
+        if [[ ! -d "$current" ]]; then
+          mkdir -- "$current"
+          printf '%s\n' "$current" >>"$IMPORT_CREATED_DIRS" || {
+            rmdir -- "$current" 2>/dev/null || true
+            die "no pude registrar directorio creado: $current"
+          }
+        fi
         chmod 0755 -- "$current"
       done
     fi
@@ -494,7 +647,11 @@ cmd_import() {
 cmd_import_build() {
   local store="$1" source_sha="$2" image_id="$3" oci_ref="$4" source="$5" release
   release="$(build_release_id "$source_sha" "$image_id" "$oci_ref")"
-  cmd_import "$store" "$release" "$image_id" "$source" "$source_sha" "$oci_ref"
+  if [[ "$#" -ge 6 ]]; then
+    cmd_import "$store" "$release" "$image_id" "$source" "$source_sha" "$oci_ref" "$6"
+  else
+    cmd_import "$store" "$release" "$image_id" "$source" "$source_sha" "$oci_ref"
+  fi
   printf '%s\n' "$release"
 }
 
@@ -524,9 +681,17 @@ case "${1:-}" in
   validate)
     cmd_validate "${@:2}"
     ;;
+  capacity)
+    [[ "$#" -ge 4 ]] || usage
+    cmd_capacity "${@:2}"
+    ;;
+  capacity-bytes)
+    [[ "$#" -ge 4 ]] || usage
+    cmd_capacity_bytes "${@:2}"
+    ;;
   import-build)
-    [[ "$#" = 6 ]] || usage
-    cmd_import_build "$2" "$3" "$4" "$5" "$6"
+    [[ "$#" = 6 || "$#" = 7 ]] || usage
+    cmd_import_build "${@:2}"
     ;;
   release-id)
     [[ "$#" = 4 ]] || usage
