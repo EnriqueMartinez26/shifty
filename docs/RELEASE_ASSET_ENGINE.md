@@ -63,5 +63,14 @@ manifests for active, non-empty previous, and explicitly protected releases
 (`PROTECTED_ID` arguments and multiline `DEPLOY_ASSET_PROTECTED_RELEASES`). It
 checks `find -P` enumeration exit codes explicitly and fails closed on
 incomplete listings, symlinks, invalid or legacy v1 manifests, and pre-`.sources/`
-stores without performing any implicit migration. Deletion/apply is outside this
-slice.
+stores without performing any implicit migration.
+
+## Locked cleanup apply
+
+`bash scripts/release-assets.sh cleanup-apply STORE CURRENT_ID PREVIOUS_ID AGE_SECONDS KEEP_MIN [PROTECTED_ID ...]`
+acquires the same `flock` used by `import-build`, recalculates the full
+validated plan from scratch, and deletes only eligible manifests, unreferenced
+assets, empty subdirectories under `assets/`, and validated direct-child stale
+entries in `.staging/` (NUL-delimited). It never removes `.sources/` records,
+so interrupted cleanups remain retryable and same-SHA conflict protection holds
+throughout.
