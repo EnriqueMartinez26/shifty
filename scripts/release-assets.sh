@@ -20,6 +20,7 @@ Usage: $0 <command> <args>
   release-id SOURCE_SHA IMAGE_ID OCI_REF
   identity STORE RELEASE_ID
   verify STORE RELEASE_ID [IMAGE_ID [OCI_REF]]
+  cleanup-plan STORE CURRENT_ID PREVIOUS_ID AGE_SECONDS KEEP_MIN [PROTECTED_ID ...]
 
 SOURCE_SHA is a full Git SHA; IMAGE_ID is the Docker config ID.
 OCI_REF must be an explicit registry/repository@sha256:digest, never a tag.
@@ -28,7 +29,10 @@ identity prints verified manifest fields. Neither command publishes assets.
 capacity and capacity-bytes are advisory read-only preflights; they do not
 reserve space. import-build checks capacity under the store lock using
 MIN_FREE_BYTES or RELEASE_ASSET_MIN_FREE_BYTES (default 0) before copying new
-payload or publishing the manifest, and prints its release ID.
+payload or publishing the manifest, records an immutable source-SHA inventory
+digest in .sources/, and prints its release ID.
+cleanup-plan is strictly read-only: it never creates, locks, or writes to the
+store, and fails closed on pre-.sources/ stores without implicit migration.
 EOF
   exit 1
 }
@@ -122,8 +126,11 @@ prepare_store() {
     die "no pude crear o escribir el asset store $requested (crearlo como root: install -d -o deploy -g deploy -m 0755 $requested)"
   fi
   requested="$(realpath -m -- "$requested")"
-  [[ ! -L "$requested/assets" && ! -L "$requested/.manifests" && ! -L "$requested/.staging" ]] ||
+  [[ ! -L "$requested/assets" && ! -L "$requested/.manifests" && ! -L "$requested/.staging" && ! -L "$requested/.sources" ]] ||
     die "asset store contiene un directorio de primer nivel symlink"
+  if [[ -e "$requested/.sources" && ! -d "$requested/.sources" ]]; then
+    die "asset store invalido: .sources no es un directorio"
+  fi
   mkdir -p -- "$requested/assets" "$requested/.manifests" "$requested/.staging"
   # nginx workers need to traverse the bind-mounted public tree even if the
   # deploy user's login shell has a restrictive umask. Metadata and staging
@@ -273,8 +280,11 @@ verify_manifest() {
 resolve_manifest_store() {
   STORE="$(normalize_store "$1")"
   [[ -d "$STORE/assets" && -d "$STORE/.manifests" &&
-    ! -L "$STORE/assets" && ! -L "$STORE/.manifests" ]] ||
+    ! -L "$STORE/assets" && ! -L "$STORE/.manifests" && ! -L "$STORE/.sources" ]] ||
     die "asset store invalido o con directorios symlink: $STORE"
+  if [[ -e "$STORE/.sources" && ! -d "$STORE/.sources" ]]; then
+    die "asset store invalido: .sources no es un directorio"
+  fi
 }
 
 cmd_verify() {
@@ -370,6 +380,20 @@ cleanup_import() {
   [[ -z "$IMPORT_PUBLISHED" ]] || rm -f -- "$IMPORT_PUBLISHED" 2>/dev/null || true
   [[ -z "$IMPORT_INVENTORY" ]] || rm -f -- "$IMPORT_INVENTORY" 2>/dev/null || true
   [[ -z "$IMPORT_CANDIDATE_INVENTORY" ]] || rm -f -- "$IMPORT_CANDIDATE_INVENTORY" 2>/dev/null || true
+  if (( IMPORT_SUCCEEDED == 0 )); then
+    if [[ -n "$IMPORT_SOURCE_TEMP" && -n "$IMPORT_SOURCE_RECORD" &&
+      -f "$IMPORT_SOURCE_TEMP" && -f "$IMPORT_SOURCE_RECORD" &&
+      ! -L "$IMPORT_SOURCE_RECORD" && "$IMPORT_SOURCE_TEMP" -ef "$IMPORT_SOURCE_RECORD" ]]; then
+      rm -f -- "$IMPORT_SOURCE_RECORD" || true
+    fi
+  fi
+  [[ -z "$IMPORT_SOURCE_TEMP" ]] || rm -f -- "$IMPORT_SOURCE_TEMP" 2>/dev/null || true
+  if (( IMPORT_SUCCEEDED == 0 )); then
+    if [[ -n "$IMPORT_CREATED_SOURCES_DIR" && -d "$IMPORT_CREATED_SOURCES_DIR" &&
+      ! -L "$IMPORT_CREATED_SOURCES_DIR" ]]; then
+      rmdir -- "$IMPORT_CREATED_SOURCES_DIR" 2>/dev/null || true
+    fi
+  fi
   if [[ -n "$IMPORT_CREATED_DIRS" && -f "$IMPORT_CREATED_DIRS" ]]; then
     if (( IMPORT_SUCCEEDED == 0 )); then
       local -a created_dirs=()
@@ -496,8 +520,39 @@ cmd_capacity_bytes() {
   check_capacity_budget "$store" "$total_bytes" "$min_free" 0
 }
 
+verify_source_inventory_record() {
+  local record="$1" expected_sha="$2" mode magic rec_sha inv_sha extra
+  [[ -f "$record" && ! -L "$record" ]] || die "invalid source inventory record: $record"
+  mode="$(stat -c '%a' -- "$record" 2>/dev/null || true)"
+  [[ "$mode" =~ ^[0-7]+$ ]] || die "could not verify source inventory mode: $record"
+  (( (8#$mode & 0222) == 0 )) || die "writable source inventory record rejected: $record"
+  # shellcheck disable=SC2094 # manifest_field assigns shell variables, not the record.
+  {
+    IFS= read -r magic || die "truncated source inventory record: $record"
+    manifest_field source_sha rec_sha "$record"
+    manifest_field inventory_sha256 inv_sha "$record"
+    if IFS= read -r extra || [[ -n "${extra:-}" ]]; then
+      die "unexpected extra content in source inventory record: $record"
+    fi
+  } <"$record"
+  [[ "$magic" = "shifty-source-inventory-v1" &&
+    "$rec_sha" = "$expected_sha" &&
+    "$inv_sha" =~ ^[a-f0-9]{64}$ ]] ||
+    die "invalid source inventory record: $record"
+  SOURCE_RECORD_INVENTORY_SHA256="$inv_sha"
+}
+
+manifest_inventory_digest() {
+  local manifest="$1" _out_var="$2" _inv_digest
+  _inv_digest="$(awk '/^files_begin$/ { in_files=1; next } in_files { print }' "$manifest" |
+    LC_ALL=C sort | sha256sum)" || die "could not digest manifest inventory: $manifest"
+  _inv_digest="${_inv_digest%% *}"
+  [[ "$_inv_digest" =~ ^[a-f0-9]{64}$ ]] || die "invalid inventory digest for $manifest"
+  printf -v "$_out_var" '%s' "$_inv_digest"
+}
+
 enforce_source_inventory() {
-  local source_sha="$1" entries="$2" manifest release
+  local source_sha="$1" entries="$2" manifest release candidate_digest record
   IMPORT_INVENTORY="$(mktemp "$STORE/.staging/inventory.XXXXXX")"
   IMPORT_CANDIDATE_INVENTORY="$(mktemp "$STORE/.staging/candidate.XXXXXX")"
   LC_ALL=C sort -- "$entries" >"$IMPORT_CANDIDATE_INVENTORY"
@@ -516,6 +571,259 @@ enforce_source_inventory() {
     cmp -s -- "$IMPORT_CANDIDATE_INVENTORY" "$IMPORT_INVENTORY" ||
       die "source SHA $source_sha already has a different complete asset inventory"
   done
+  if [[ -e "$STORE/.sources" || -L "$STORE/.sources" ]]; then
+    [[ -d "$STORE/.sources" && ! -L "$STORE/.sources" ]] ||
+      die "invalid .sources directory in store: $STORE/.sources"
+    record="$STORE/.sources/$source_sha.inventory"
+    if [[ -e "$record" || -L "$record" ]]; then
+      verify_source_inventory_record "$record" "$source_sha"
+      candidate_digest="$(sha256sum <"$IMPORT_CANDIDATE_INVENTORY")" ||
+        die "could not digest candidate inventory for $source_sha"
+      candidate_digest="${candidate_digest%% *}"
+      [[ "$candidate_digest" = "$SOURCE_RECORD_INVENTORY_SHA256" ]] ||
+        die "source SHA $source_sha already has a different complete asset inventory"
+    fi
+  fi
+}
+
+CLEANUP_TMP=""
+cleanup_gc_tmp() {
+  [[ -z "$CLEANUP_TMP" ]] || rm -rf -- "$CLEANUP_TMP" 2>/dev/null || true
+  CLEANUP_TMP=""
+}
+
+enumerate_sorted_nul() {
+  local dir="$1" out_file="$2" raw
+  shift 2
+  raw="$(mktemp "$CLEANUP_TMP/enum.XXXXXX")" || die "cleanup: could not create enumeration temp file"
+  if ! find -P "$dir" "$@" -print0 >"$raw"; then
+    die "cleanup: incomplete inventory enumeration in $dir"
+  fi
+  LC_ALL=C sort -z "$raw" >"$out_file" || die "cleanup: could not sort inventory for $dir"
+}
+
+compute_cleanup_plan() {
+  local store="$1" current="$2" previous="$3" age_raw="$4" keep_raw="$5"
+  shift 5
+  local age_seconds keep_min now cutoff prot prot_line
+  local -a raw_prot=()
+  local manifests_nul sources_nul assets_nul staging_nul staging_stale_nul
+  local path name release sha digest rel_path kept_list
+  local -a explicit_protected=()
+  local -A verified_sha=() verified_ts=() keep_set=() kept_assets=()
+  local -A existing_sources=() stale_staging_set=() seen_sources=()
+
+  [[ -n "$current" ]] || die "cleanup: active release ID is required"
+  valid_release "$current" || die "cleanup: invalid active release ID: $current"
+  [[ -z "$previous" ]] || valid_release "$previous" ||
+    die "cleanup: invalid previous release ID: $previous"
+  parse_nonneg_int "$age_raw" "cleanup age seconds" age_seconds
+  parse_nonneg_int "$keep_raw" "cleanup keep min" keep_min
+  (( age_seconds >= 1209600 && keep_min >= 3 )) ||
+    die "cleanup requires at least 14 days (1209600s) and 3 releases; nothing deleted"
+
+  for prot in "$@"; do
+    valid_release "$prot" || die "cleanup: invalid protected release ID: $prot"
+    explicit_protected+=("$prot")
+  done
+  if [[ -n "${DEPLOY_ASSET_PROTECTED_RELEASES:-}" ]]; then
+    while IFS= read -r prot_line || [[ -n "$prot_line" ]]; do
+      raw_prot=()
+      read -r -a raw_prot <<<"$prot_line"
+      for prot in "${raw_prot[@]}"; do
+        valid_release "$prot" || die "cleanup: invalid protected release ID: $prot"
+        explicit_protected+=("$prot")
+      done
+    done <<<"$DEPLOY_ASSET_PROTECTED_RELEASES"
+  fi
+
+  manifests_nul="$CLEANUP_TMP/manifests.nul"
+  enumerate_sorted_nul "$store/.manifests" "$manifests_nul" -mindepth 1 -maxdepth 1
+  while IFS= read -r -d '' path; do
+    name="${path##*/}"
+    [[ -f "$path" && ! -L "$path" ]] || die "cleanup: invalid entry in .manifests: $name"
+    [[ "$name" == *.manifest ]] || die "cleanup: unexpected file in .manifests: $name"
+    release="${name%.manifest}"
+    valid_release "$release" || die "cleanup: invalid manifest release ID: $release"
+    verify_manifest "$store" "$release" "" "$path" ""
+    [[ "$MANIFEST_SOURCE_SHA" != - ]] ||
+      die "cleanup: legacy v1 manifest has no recorded source SHA: $release"
+    verified_sha["$release"]="$MANIFEST_SOURCE_SHA"
+    verified_ts["$release"]="$MANIFEST_TIMESTAMP"
+  done <"$manifests_nul"
+
+  [[ ${verified_sha[$current]+present} ]] ||
+    die "cleanup: active release manifest missing: $current"
+  [[ -z "$previous" || ${verified_sha[$previous]+present} ]] ||
+    die "cleanup: previous release manifest missing: $previous"
+  for prot in "${explicit_protected[@]}"; do
+    [[ ${verified_sha[$prot]+present} ]] ||
+      die "cleanup: protected release manifest missing: $prot"
+  done
+
+  # Pre-.sources/ stores fail closed rather than guessing or implicitly migrating.
+  [[ -d "$store/.sources" && ! -L "$store/.sources" ]] ||
+    die "cleanup: missing .sources inventory directory; refusing implicit migration"
+  sources_nul="$CLEANUP_TMP/sources.nul"
+  enumerate_sorted_nul "$store/.sources" "$sources_nul" -mindepth 1 -maxdepth 1
+  while IFS= read -r -d '' path; do
+    name="${path##*/}"
+    [[ -f "$path" && ! -L "$path" ]] || die "cleanup: invalid entry in .sources: $name"
+    [[ "$name" =~ ^([a-f0-9]{40})\.inventory$ ]] ||
+      die "cleanup: unexpected file in .sources: $name"
+    sha="${BASH_REMATCH[1]}"
+    verify_source_inventory_record "$path" "$sha"
+    existing_sources["$sha"]="$SOURCE_RECORD_INVENTORY_SHA256"
+  done <"$sources_nul"
+
+  assets_nul="$CLEANUP_TMP/assets.nul"
+  enumerate_sorted_nul "$store/assets" "$assets_nul" -mindepth 1
+  : >"$CLEANUP_TMP/asset_files.nul"
+  while IFS= read -r -d '' path; do
+    rel_path="${path#"$store/assets"/}"
+    [[ ! -L "$path" ]] || die "cleanup: symlink in assets rejected: $rel_path"
+    if [[ -d "$path" ]]; then
+      valid_relative_path "$rel_path" || die "cleanup: invalid asset directory path: $rel_path"
+    elif [[ -f "$path" ]]; then
+      valid_relative_path "$rel_path" || die "cleanup: invalid asset path: $rel_path"
+      printf '%s\0' "$rel_path" >>"$CLEANUP_TMP/asset_files.nul"
+    else
+      die "cleanup: non-regular entry in assets rejected: $rel_path"
+    fi
+  done <"$assets_nul"
+
+  : >"$CLEANUP_TMP/prune_staging_files.nul"
+  : >"$CLEANUP_TMP/prune_staging_dirs.nul"
+  if [[ -e "$store/.staging" || -L "$store/.staging" ]]; then
+    [[ -d "$store/.staging" && ! -L "$store/.staging" ]] ||
+      die "cleanup: invalid .staging directory in store"
+    staging_nul="$CLEANUP_TMP/staging.nul"
+    staging_stale_nul="$CLEANUP_TMP/staging_stale.nul"
+    enumerate_sorted_nul "$store/.staging" "$staging_nul" -mindepth 1 -maxdepth 1
+    enumerate_sorted_nul "$store/.staging" "$staging_stale_nul" \
+      -mindepth 1 -maxdepth 1 -name 'shifty-assets.*' -mmin +60
+    while IFS= read -r -d '' path; do
+      stale_staging_set["$path"]=1
+    done <"$staging_stale_nul"
+    while IFS= read -r -d '' path; do
+      name="${path##*/}"
+      [[ ! -L "$path" ]] || die "cleanup: symlink in .staging rejected: $name"
+      case "$name" in
+        shifty-assets.*)
+          if [[ ${stale_staging_set[$path]+present} ]]; then
+            if [[ -d "$path" ]]; then
+              printf '%s\0' "$path" >>"$CLEANUP_TMP/prune_staging_dirs.nul"
+            elif [[ -f "$path" ]]; then
+              printf '%s\0' "$path" >>"$CLEANUP_TMP/prune_staging_files.nul"
+            fi
+          fi
+          ;;
+        *)
+          if [[ -f "$path" ]]; then
+            printf '%s\0' "$path" >>"$CLEANUP_TMP/prune_staging_files.nul"
+          fi
+          ;;
+      esac
+    done <"$staging_nul"
+  fi
+
+  now="$(date +%s)"
+  if (( age_seconds >= now )); then
+    cutoff=0
+  else
+    cutoff=$((now - age_seconds))
+  fi
+
+  : >"$CLEANUP_TMP/inventory.tsv"
+  for release in "${!verified_sha[@]}"; do
+    printf '%s\t%s\n' "${verified_ts[$release]}" "$release" >>"$CLEANUP_TMP/inventory.tsv"
+  done
+  LC_ALL=C sort -t $'\t' -k1,1nr -k2,2 "$CLEANUP_TMP/inventory.tsv" >"$CLEANUP_TMP/ordered.tsv"
+
+  local recent_count=0
+  keep_set["$current"]=1
+  [[ -z "$previous" ]] || keep_set["$previous"]=1
+  for prot in "${explicit_protected[@]}"; do
+    keep_set["$prot"]=1
+  done
+  while IFS=$'\t' read -r ts release; do
+    [[ -n "$release" ]] || continue
+    if (( recent_count < keep_min )); then
+      keep_set["$release"]=1
+      recent_count=$((recent_count + 1))
+    fi
+    if (( ts > cutoff )); then
+      keep_set["$release"]=1
+    fi
+  done <"$CLEANUP_TMP/ordered.tsv"
+
+  : >"$CLEANUP_TMP/keep_releases"
+  : >"$CLEANUP_TMP/prune_releases"
+  while IFS=$'\t' read -r _ release; do
+    [[ -n "$release" ]] || continue
+    sha="${verified_sha[$release]}"
+    manifest_inventory_digest "$store/.manifests/$release.manifest" digest
+    [[ ${existing_sources[$sha]+present} ]] ||
+      die "cleanup: missing .sources inventory record for source SHA $sha ($release); refusing implicit migration"
+    [[ "${existing_sources[$sha]}" = "$digest" ]] ||
+      die "cleanup: source SHA $sha record conflicts with manifest $release"
+    if [[ ${seen_sources[$sha]+present} ]]; then
+      [[ "${seen_sources[$sha]}" = "$digest" ]] ||
+        die "cleanup: conflicting manifests for source SHA $sha"
+    else
+      seen_sources["$sha"]="$digest"
+    fi
+    if [[ ${keep_set[$release]+present} ]]; then
+      printf '%s\n' "$release" >>"$CLEANUP_TMP/keep_releases"
+      kept_list="$CLEANUP_TMP/kept_paths"
+      if ! awk -F '\t' '/^files_begin$/ { in_files=1; next } in_files && NF == 3 { print $3 }' \
+        "$store/.manifests/$release.manifest" >"$kept_list"; then
+        die "cleanup: could not read kept manifest entries: $release"
+      fi
+      while IFS= read -r rel_path; do
+        [[ -n "$rel_path" ]] || continue
+        kept_assets["$rel_path"]=1
+      done <"$kept_list"
+    else
+      printf '%s\n' "$release" >>"$CLEANUP_TMP/prune_releases"
+    fi
+  done <"$CLEANUP_TMP/ordered.tsv"
+
+  : >"$CLEANUP_TMP/prune_assets"
+  while IFS= read -r -d '' rel_path; do
+    if [[ ! ${kept_assets[$rel_path]+present} ]]; then
+      printf '%s\n' "$rel_path" >>"$CLEANUP_TMP/prune_assets"
+    fi
+  done <"$CLEANUP_TMP/asset_files.nul"
+}
+
+cmd_cleanup_plan() {
+  local line
+  resolve_manifest_store "$1"
+  shift
+  CLEANUP_TMP=""
+  trap cleanup_gc_tmp EXIT
+  trap_cleanup_signals
+  CLEANUP_TMP="$(mktemp -d "${TMPDIR:-/tmp}/shifty-cleanup.XXXXXX")" ||
+    die "cleanup: could not create temp directory"
+  compute_cleanup_plan "$STORE" "$@"
+  while IFS= read -r line; do
+    printf 'keep_release=%s\n' "$line"
+  done <"$CLEANUP_TMP/keep_releases"
+  while IFS= read -r line; do
+    printf 'prune_release=%s\n' "$line"
+  done <"$CLEANUP_TMP/prune_releases"
+  while IFS= read -r line; do
+    printf 'prune_asset=%s\n' "$line"
+  done <"$CLEANUP_TMP/prune_assets"
+  while IFS= read -r -d '' line; do
+    printf 'prune_staging=%q\n' "${line#"$STORE/.staging"/}"
+  done <"$CLEANUP_TMP/prune_staging_files.nul"
+  while IFS= read -r -d '' line; do
+    printf 'prune_staging=%q\n' "${line#"$STORE/.staging"/}"
+  done <"$CLEANUP_TMP/prune_staging_dirs.nul"
+  cleanup_gc_tmp
+  clear_cleanup_signals
 }
 
 cmd_import() {
@@ -550,6 +858,9 @@ cmd_import() {
   IMPORT_INVENTORY=""
   IMPORT_CANDIDATE_INVENTORY=""
   IMPORT_CREATED_DIRS=""
+  IMPORT_SOURCE_TEMP=""
+  IMPORT_SOURCE_RECORD=""
+  IMPORT_CREATED_SOURCES_DIR=""
   IMPORT_SUCCEEDED=0
   trap cleanup_import EXIT
   trap_cleanup_signals
@@ -635,6 +946,45 @@ cmd_import() {
   chmod 0444 -- "$expected"
   # Readers need no lock: validate all assets before the immutable manifest is visible.
   verify_manifest "$STORE" "$release" "$image_id" "$expected" "$oci_ref"
+  if [[ -n "$source_sha" ]]; then
+    local source_digest rec_dest temp_rec
+    source_digest="$(sha256sum <"$IMPORT_CANDIDATE_INVENTORY")" ||
+      die "could not digest candidate inventory for $source_sha"
+    source_digest="${source_digest%% *}"
+    [[ "$source_digest" =~ ^[a-f0-9]{64}$ ]] ||
+      die "invalid candidate inventory digest for $source_sha"
+    [[ ! -L "$STORE/.sources" ]] || die "asset store .sources symlink rejected"
+    if [[ ! -d "$STORE/.sources" ]]; then
+      [[ ! -e "$STORE/.sources" ]] || die "asset store .sources is not a directory"
+      mkdir -- "$STORE/.sources"
+      chmod 0700 -- "$STORE/.sources"
+      IMPORT_CREATED_SOURCES_DIR="$STORE/.sources"
+    fi
+    rec_dest="$STORE/.sources/$source_sha.inventory"
+    if [[ -e "$rec_dest" || -L "$rec_dest" ]]; then
+      verify_source_inventory_record "$rec_dest" "$source_sha"
+      [[ "$SOURCE_RECORD_INVENTORY_SHA256" = "$source_digest" ]] ||
+        die "source SHA $source_sha already has a different complete asset inventory"
+    else
+      temp_rec="$(mktemp "$STORE/.staging/source.XXXXXX")"
+      IMPORT_SOURCE_TEMP="$temp_rec"
+      {
+        printf 'shifty-source-inventory-v1\nsource_sha=%s\ninventory_sha256=%s\n' \
+          "$source_sha" "$source_digest"
+      } >"$temp_rec"
+      chmod 0444 -- "$temp_rec"
+      verify_source_inventory_record "$temp_rec" "$source_sha"
+      if ln -T -- "$temp_rec" "$rec_dest" 2>/dev/null; then
+        # Keep staging hardlink until manifest publication succeeds so rollback
+        # removes only a source record created by this attempt.
+        IMPORT_SOURCE_RECORD="$rec_dest"
+      else
+        verify_source_inventory_record "$rec_dest" "$source_sha"
+        [[ "$SOURCE_RECORD_INVENTORY_SHA256" = "$source_digest" ]] ||
+          die "source SHA $source_sha already has a different complete asset inventory"
+      fi
+    fi
+  fi
   if ! ln -T -- "$expected" "$manifest" 2>/dev/null; then
     cmp -s -- "$manifest" "$expected" || die "manifest concurrente o incompatible para $release"
   fi
@@ -705,6 +1055,10 @@ case "${1:-}" in
     [[ "$#" = 3 || ( "$#" = 4 && -n "$4" ) ||
       ( "$#" = 5 && -n "$4" && -n "$5" ) ]] || usage
     cmd_verify "$2" "$3" "${4:-}" "${5:-}"
+    ;;
+  cleanup-plan)
+    [[ "$#" -ge 6 ]] || usage
+    cmd_cleanup_plan "${@:2}"
     ;;
   *) usage ;;
 esac
