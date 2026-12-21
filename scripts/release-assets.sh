@@ -21,6 +21,7 @@ Usage: $0 <command> <args>
   identity STORE RELEASE_ID
   verify STORE RELEASE_ID [IMAGE_ID [OCI_REF]]
   cleanup-plan STORE CURRENT_ID PREVIOUS_ID AGE_SECONDS KEEP_MIN [PROTECTED_ID ...]
+  cleanup-apply STORE CURRENT_ID PREVIOUS_ID AGE_SECONDS KEEP_MIN [PROTECTED_ID ...]
 
 SOURCE_SHA is a full Git SHA; IMAGE_ID is the Docker config ID.
 OCI_REF must be an explicit registry/repository@sha256:digest, never a tag.
@@ -33,6 +34,9 @@ payload or publishing the manifest, records an immutable source-SHA inventory
 digest in .sources/, and prints its release ID.
 cleanup-plan is strictly read-only: it never creates, locks, or writes to the
 store, and fails closed on pre-.sources/ stores without implicit migration.
+cleanup-apply acquires the import lock, recalculates the validated plan from
+scratch, and deletes only eligible manifests, unreferenced assets, and stale
+staging entries.
 EOF
   exit 1
 }
@@ -826,6 +830,70 @@ cmd_cleanup_plan() {
   clear_cleanup_signals
 }
 
+cmd_cleanup_apply() {
+  local store release rel_path target base removed_rel=0 removed_assets=0
+  store="$(normalize_store "$1")"
+  shift
+  [[ -d "$store" && ! -L "$store" && -w "$store" ]] ||
+    die "cleanup: asset store invalido o no escribible: $store"
+  STORE="$store"
+  acquire_store_lock
+  resolve_manifest_store "$STORE"
+  CLEANUP_TMP=""
+  trap cleanup_gc_tmp EXIT
+  trap_cleanup_signals
+  CLEANUP_TMP="$(mktemp -d "${TMPDIR:-/tmp}/shifty-cleanup.XXXXXX")" ||
+    die "cleanup: could not create temp directory"
+  compute_cleanup_plan "$STORE" "$@"
+
+  # Delete manifests first, then unreferenced assets, empty dirs, and stale
+  # staging entries. Every .sources/ digest was already verified under lock.
+  while IFS= read -r release; do
+    [[ -n "$release" ]] || continue
+    target="$STORE/.manifests/$release.manifest"
+    [[ -f "$target" && ! -L "$target" ]] ||
+      die "cleanup: manifest changed before removal: $release"
+    rm -f -- "$target"
+    removed_rel=$((removed_rel + 1))
+  done <"$CLEANUP_TMP/prune_releases"
+
+  while IFS= read -r rel_path; do
+    [[ -n "$rel_path" ]] || continue
+    valid_relative_path "$rel_path" || die "cleanup: invalid asset path: $rel_path"
+    target="$STORE/assets/$rel_path"
+    [[ -f "$target" && ! -L "$target" ]] ||
+      die "cleanup: asset changed before removal: $rel_path"
+    rm -f -- "$target"
+    removed_assets=$((removed_assets + 1))
+  done <"$CLEANUP_TMP/prune_assets"
+
+  if ! find -P "$STORE/assets" -mindepth 1 -depth -type d -empty -delete; then
+    die "cleanup: could not prune empty directories in assets"
+  fi
+
+  while IFS= read -r -d '' target; do
+    [[ "$target" == "$STORE/.staging/"* ]] || die "cleanup: unsafe staging target"
+    base="${target#"$STORE/.staging"/}"
+    [[ -n "$base" && "$base" != */* && "$base" != . && "$base" != .. ]] ||
+      die "cleanup: unsafe staging target: $base"
+    [[ -f "$target" && ! -L "$target" ]] || continue
+    rm -f -- "$target"
+  done <"$CLEANUP_TMP/prune_staging_files.nul"
+  while IFS= read -r -d '' target; do
+    [[ "$target" == "$STORE/.staging/"* ]] || die "cleanup: unsafe staging target"
+    base="${target#"$STORE/.staging"/}"
+    [[ -n "$base" && "$base" != */* && "$base" != . && "$base" != .. ]] ||
+      die "cleanup: unsafe staging target: $base"
+    [[ -d "$target" && ! -L "$target" ]] || continue
+    rm -rf -- "$target"
+  done <"$CLEANUP_TMP/prune_staging_dirs.nul"
+
+  cleanup_gc_tmp
+  clear_cleanup_signals
+  printf 'release-assets: cleanup removed %s releases and %s assets\n' \
+    "$removed_rel" "$removed_assets" >&2
+}
+
 cmd_import() {
   local store="$1" release="$2" image_id="$3" source
   local source_sha="${5:-}" oci_ref="${6:-}" min_free_arg min_free new_bytes=0
@@ -1059,6 +1127,10 @@ case "${1:-}" in
   cleanup-plan)
     [[ "$#" -ge 6 ]] || usage
     cmd_cleanup_plan "${@:2}"
+    ;;
+  cleanup-apply)
+    [[ "$#" -ge 6 ]] || usage
+    cmd_cleanup_apply "${@:2}"
     ;;
   *) usage ;;
 esac
