@@ -169,6 +169,10 @@ const registrarNavegaciones = (page: Page): string[] => {
 
 const largoDelHistorial = (page: Page) => page.evaluate(() => globalThis.history.length)
 
+// Sin traza: guardaría lo tipeado en el login y el cuerpo de /auth/login, y CI
+// sube test-results como artefacto aunque las cuentas sean sintéticas.
+test.use({ trace: 'off' })
+
 test.describe('entrada a la Agenda', () => {
   // Esperar una cubeta nueva del rate limit puede llevar hasta un minuto.
   test.describe.configure({ timeout: 180_000 })
@@ -205,12 +209,10 @@ test.describe('entrada a la Agenda', () => {
     await sesion
     await quedaEn(page, AGENDA)
 
-    expect(rutas[0], 'la carga empieza en la raíz').toBe('/')
-    expect(rutas, 'nunca se pasa por el Dashboard').not.toContain(DASHBOARD)
-    expect(
-      rutas.slice(1).every((ruta) => ruta === AGENDA),
-      `la raíz va directo a la Agenda (${rutas.join(' -> ')})`
-    ).toBe(true)
+    // Al arrancar, el router hace un replaceState sobre la misma URL y el marco
+    // lo informa como otra navegación a `/`: se colapsan las repetidas.
+    const camino = rutas.filter((ruta, i) => i === 0 || ruta !== rutas[i - 1])
+    expect(camino, `la raíz va directo a la Agenda (${rutas.join(' -> ')})`).toEqual(['/', AGENDA])
     // Replace: la raíz no queda en el historial (si quedara, atrás volvería a
     // la raíz y la raíz de nuevo a la Agenda).
     expect(await largoDelHistorial(page)).toBe(entradas + 1)

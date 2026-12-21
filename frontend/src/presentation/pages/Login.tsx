@@ -46,8 +46,9 @@ const LoginPage: React.FC = () => {
         password
       })
       // Vuelve adonde estaba solo si es interna y el rol la puede abrir;
-      // si no, a la entrada del rol: la Agenda para el personal de la tienda
-      // (D-20260928-06).
+      // si no, a la entrada del rol (D-20260928-06). Que la entrada del
+      // personal de la tienda sea la Agenda viene del rediseño de Agenda
+      // (2026-12-21), no de esa decisión.
       const target =
         safeReturnPath(readFrom(location.state), currentUser.role, currentUser.is_global_admin) ??
         getEntryRoute(currentUser.role, currentUser.is_global_admin)
