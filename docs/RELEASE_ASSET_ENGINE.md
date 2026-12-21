@@ -47,6 +47,21 @@ and `capacity-bytes STORE MIN_FREE_BYTES ASSET_BYTES [ASSET_BYTES ...]` are
 read-only checks that do not create or lock the store and do not reserve space.
 The authoritative capacity check runs inside `import-build` under the store lock.
 
-Future cleanup must preserve the build ID, source SHA, image ID, OCI digest
-reference, and the manifest's complete path/size/hash inventory for each
-protected build. Cleanup and retention policy are outside this slice.
+## Read-only cleanup plan
+
+`import-build` also publishes an immutable `shifty-source-inventory-v1` digest
+record in `.sources/<sha>.inventory` (`0444`) before linking the manifest. If
+manifest publication fails, rollback removes only a source record created by
+that attempt and never deletes a pre-existing one. Verified idempotent retries
+do not backfill missing `.sources/` records.
+
+`bash scripts/release-assets.sh cleanup-plan STORE CURRENT_ID PREVIOUS_ID AGE_SECONDS KEEP_MIN [PROTECTED_ID ...]`
+is strictly read-only: it never creates, locks, or writes to the store. It
+requires an explicit active release ID (`CURRENT_ID`), policy minimums of at
+least 14 days (`1209600` seconds) and 3 retained releases, and existing verified
+manifests for active, non-empty previous, and explicitly protected releases
+(`PROTECTED_ID` arguments and multiline `DEPLOY_ASSET_PROTECTED_RELEASES`). It
+checks `find -P` enumeration exit codes explicitly and fails closed on
+incomplete listings, symlinks, invalid or legacy v1 manifests, and pre-`.sources/`
+stores without performing any implicit migration. Deletion/apply is outside this
+slice.
