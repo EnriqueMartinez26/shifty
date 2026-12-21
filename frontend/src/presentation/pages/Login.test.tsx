@@ -1,6 +1,6 @@
 import { mdiStore } from '@mdi/js'
 import { fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 
 import LoginPage from './Login'
 import { cssValue } from '../../test/cssValue'
@@ -17,17 +17,47 @@ jest.mock('../hooks/useLogin', () => ({
   useLogin: () => ({ mutateAsync: mockMutateAsync, isPending: false })
 }))
 
-const entrarDesde = (from: string) => {
+/** Sonda de ubicación: el destino se lee completo (ruta, query y hash). */
+const Ubicacion = () => {
+  const { pathname, search, hash } = useLocation()
+  return <p data-testid="ubicacion">{`${pathname}${search}${hash}`}</p>
+}
+
+type Usuario = { role: string; is_global_admin?: boolean }
+
+const STORE_ADMIN: Usuario = { role: 'store_admin' }
+
+/** `from` ausente es entrar al login sin destino (sin `state`). */
+const entrarDesde = (from: string | undefined, usuario: Usuario = STORE_ADMIN) => {
   mockMutateAsync.mockResolvedValue({
     access_token: 't',
-    user: { email: 'a@x.com', role: 'store_admin', store_id: 's1', public_id: 'usr-a' }
+    user: { email: 'a@x.com', store_id: 's1', public_id: 'usr-a', ...usuario }
   })
   render(
-    <MemoryRouter initialEntries={[{ pathname: '/login', state: { from } }]}>
+    <MemoryRouter
+      initialEntries={[from === undefined ? '/login' : { pathname: '/login', state: { from } }]}
+    >
       <Routes>
         <Route path="/login" element={<LoginPage />} />
-        <Route path="/dashboard" element={<p>inicio</p>} />
-        <Route path="/dashboard/calendar" element={<p>agenda</p>} />
+        <Route
+          path="/dashboard"
+          element={
+            <>
+              <p>inicio</p>
+              <Ubicacion />
+            </>
+          }
+        />
+        <Route
+          path="/dashboard/calendar"
+          element={
+            <>
+              <p>agenda</p>
+              <Ubicacion />
+            </>
+          }
+        />
+        <Route path="*" element={<Ubicacion />} />
       </Routes>
     </MemoryRouter>
   )
@@ -107,10 +137,87 @@ describe('LoginPage', () => {
     expect(await screen.findByText('agenda')).toBeInTheDocument()
   })
 
-  it('ignora un destino externo y va a la ruta del rol', async () => {
+  // 2026-12-21: el destino de respaldo de un rol de tienda pasa del Dashboard
+  // a la Agenda (antes esperaba 'inicio').
+  it('ignora un destino externo y va a la entrada del rol', async () => {
     entrarDesde('//evil.com/dashboard')
 
+    expect(await screen.findByText('agenda')).toBeInTheDocument()
+    expect(screen.getByTestId('ubicacion')).toHaveTextContent(/^\/dashboard\/calendar$/)
+  })
+})
+
+/**
+ * 2026-12-21. Entrar sin destino explícito abre la Agenda para los roles de
+ * tienda; la superadministración global sigue en /control-global y el
+ * cliente, sin Agenda, en /dashboard. Un destino explícito y seguro se
+ * respeta completo; uno inválido cae en la entrada del rol.
+ */
+describe('LoginPage: destino después de autenticar', () => {
+  const destino = async () => (await screen.findByTestId('ubicacion')).textContent
+
+  it.each([
+    ['store_admin', { role: 'store_admin' }],
+    ['admin heredado', { role: 'admin' }],
+    ['professional', { role: 'professional' }],
+    ['staff heredado', { role: 'staff' }],
+    ['receptionist', { role: 'receptionist' }]
+  ])('sin destino, %s abre la Agenda', async (_nombre, usuario) => {
+    entrarDesde(undefined, usuario)
+
+    expect(await destino()).toBe('/dashboard/calendar')
+  })
+
+  it.each([
+    ['super_admin', { role: 'super_admin', is_global_admin: true }],
+    ['admin con llave global', { role: 'admin', is_global_admin: true }]
+  ])('sin destino, %s va a /control-global', async (_nombre, usuario) => {
+    entrarDesde(undefined, usuario)
+
+    expect(await destino()).toBe('/control-global')
+  })
+
+  it('sin destino, el cliente (sin Agenda) va a /dashboard', async () => {
+    entrarDesde(undefined, { role: 'client' })
+
+    expect(await destino()).toBe('/dashboard')
+  })
+
+  it('con la raíz como destino abre la Agenda, sin volver a /', async () => {
+    entrarDesde('/')
+
+    expect(await destino()).toBe('/dashboard/calendar')
+  })
+
+  it('con /dashboard explícito abre el Dashboard, no la Agenda', async () => {
+    entrarDesde('/dashboard')
+
     expect(await screen.findByText('inicio')).toBeInTheDocument()
+    expect(screen.getByTestId('ubicacion')).toHaveTextContent(/^\/dashboard$/)
+    expect(screen.queryByText('agenda')).not.toBeInTheDocument()
+  })
+
+  it('una ruta hermana permitida vuelve con query y hash intactos', async () => {
+    entrarDesde('/dashboard/reports?rango=semana#top')
+
+    expect(await destino()).toBe('/dashboard/reports?rango=semana#top')
+  })
+
+  it.each([
+    ['de otro rol', '/control-global'],
+    ['externa', '//evil.com/dashboard'],
+    ['disfrazada con ..', '/dashboard/../control-global'],
+    ['absoluta', 'https://evil.com/dashboard']
+  ])('una ruta %s cae en la Agenda', async (_tipo, from) => {
+    entrarDesde(from)
+
+    expect(await destino()).toBe('/dashboard/calendar')
+  })
+
+  it('la superadministración global no vuelve a una ruta de tienda', async () => {
+    entrarDesde('/dashboard/calendar', { role: 'super_admin', is_global_admin: true })
+
+    expect(await destino()).toBe('/control-global')
   })
 })
 
@@ -121,12 +228,14 @@ describe('LoginPage', () => {
  * 128 caracteres.
  */
 describe('LoginPage: atributos y clave sin recortar', () => {
+  // El destino lo fijan los casos de arriba; aca solo importa que el login
+  // salio (cualquier ruta cae en la sonda).
   const renderLogin = () =>
     render(
       <MemoryRouter initialEntries={['/login']}>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
-          <Route path="/dashboard" element={<p>inicio</p>} />
+          <Route path="*" element={<Ubicacion />} />
         </Routes>
       </MemoryRouter>
     )
@@ -180,7 +289,7 @@ describe('LoginPage: atributos y clave sin recortar', () => {
     const password = '😀'.repeat(128)
     fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: password } })
     fireEvent.submit(screen.getByLabelText('Contraseña').closest('form')!)
-    expect(await screen.findByText('inicio')).toBeInTheDocument()
+    expect(await screen.findByTestId('ubicacion')).toBeInTheDocument()
     expect(mockMutateAsync).toHaveBeenCalledWith({ email: 'a@x.com', password })
   })
 
@@ -196,7 +305,7 @@ describe('LoginPage: atributos y clave sin recortar', () => {
     fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: ' abc ' } })
     fireEvent.click(screen.getByRole('button', { name: /Entrar al Panel/ }))
 
-    expect(await screen.findByText('inicio')).toBeInTheDocument()
+    expect(await screen.findByTestId('ubicacion')).toBeInTheDocument()
     expect(mockMutateAsync).toHaveBeenCalledTimes(1)
     expect(mockMutateAsync).toHaveBeenCalledWith({ email: 'a@x.com', password: ' abc ' })
   })

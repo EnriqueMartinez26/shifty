@@ -52,3 +52,15 @@ export const getDefaultAppRoute = (
   const currentRole = canonicalRole(role, isGlobalAdmin)
   return currentRole === ROLE_SUPER_ADMIN ? '/control-global' : '/dashboard'
 }
+
+export const AGENDA_ROUTE = '/dashboard/calendar'
+
+// Destino de entrada de `/` y del login sin un retorno valido: la Agenda para
+// el personal de la tienda. No es un prefijo: `safeReturnPath` sigue usando
+// `getDefaultAppRoute`, o `/dashboard` y sus rutas hermanas dejarian de valer.
+export const getEntryRoute = (role: string | null | undefined, isGlobalAdmin?: boolean): string => {
+  const currentRole = canonicalRole(role, isGlobalAdmin)
+  if (currentRole === ROLE_SUPER_ADMIN) return '/control-global'
+  if (hasAnyRole(currentRole, ROLES_TENANT_STAFF)) return AGENDA_ROUTE
+  return getDefaultAppRoute(role, isGlobalAdmin)
+}
