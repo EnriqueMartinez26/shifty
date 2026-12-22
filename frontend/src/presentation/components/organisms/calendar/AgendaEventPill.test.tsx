@@ -35,14 +35,17 @@ const block: UnifiedCalendarEvent = {
 }
 
 describe('AgendaEventPill', () => {
-  it('muestra estado, titulo, horario argentino y el slot de acciones', () => {
+  it('muestra el estado accesible, el turno y el slot de acciones', () => {
     render(
       <AgendaEventPill event={appointment} actions={<button type="button">Confirmar</button>} />
     )
     // QA 2026-10-02: el estado salia crudo ('CONFIRMED' con uppercase).
-    expect(screen.getByText('Confirmado')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Confirmado' })).toBeInTheDocument()
     expect(screen.getByText('Carla Ruiz')).toBeInTheDocument()
-    expect(screen.getByText(/10:00 - 10:30 · Ana Gomez/)).toBeInTheDocument()
+    expect(screen.getByText('Corte')).toBeInTheDocument()
+    expect(screen.getByText('10:00')).toBeInTheDocument()
+    expect(screen.getByText('10:30')).toBeInTheDocument()
+    expect(screen.getByText('Ana Gomez')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Confirmar' })).toBeInTheDocument()
   })
 
@@ -50,7 +53,7 @@ describe('AgendaEventPill', () => {
     render(<AgendaEventPill event={block} compact actions={null} />)
     expect(screen.getByText('Bloqueo')).toBeInTheDocument()
     expect(screen.getByText('Almuerzo')).toBeInTheDocument()
-    const card = screen.getByText('Almuerzo').parentElement
+    const card = screen.getByText('Almuerzo').closest('article')
     if (!card) throw new Error('Falta la tarjeta del bloqueo')
     const whiteSurface = document.createElement('div')
     whiteSurface.style.background = colors2000s.surface.white
@@ -73,5 +76,16 @@ describe('AgendaEventPill: adicionales', () => {
   it('sin adicionales no agrega la linea', () => {
     render(<AgendaEventPill event={appointment} actions={null} />)
     expect(screen.queryByText(/^\+ /)).not.toBeInTheDocument()
+  })
+})
+
+describe('AgendaEventPill: detalle', () => {
+  it('abre el detalle real del turno desde una acción accesible', () => {
+    const onViewDetails = jest.fn()
+    render(<AgendaEventPill event={appointment} actions={null} onViewDetails={onViewDetails} />)
+
+    screen.getByRole('button', { name: 'Ver turno' }).click()
+
+    expect(onViewDetails).toHaveBeenCalledWith(appointment)
   })
 })

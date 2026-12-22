@@ -1,48 +1,25 @@
-import { colors2000s } from '../../theme/colors'
-
 interface StatusStyle {
   accent: string
   background: string
   text: string
 }
 
-/** Colores de una tarjeta de turno segun su estado (agenda: dia, semana, mes, lista). */
-export const statusStyle = (status: string): StatusStyle => {
-  if (status === 'absent') {
-    const color = colors2000s.status.danger
-    return {
-      accent: color.accent,
-      background: `linear-gradient(180deg, ${color.bg} 0%, ${color.border} 100%)`,
-      text: color.text
-    }
-  }
-  if (status === 'pending_payment') {
-    const color = colors2000s.status.warning
-    return {
-      accent: color.accent,
-      background: `linear-gradient(180deg, ${color.bg} 0%, ${color.border} 100%)`,
-      text: color.text
-    }
-  }
-  if (status === 'confirmed') {
-    const color = colors2000s.status.info
-    return {
-      accent: color.accent,
-      background: `linear-gradient(180deg, ${color.bg} 0%, ${color.border} 100%)`,
-      text: color.text
-    }
-  }
-  if (status === 'completed') {
-    const color = colors2000s.status.success
-    return {
-      accent: color.accent,
-      background: `linear-gradient(180deg, ${color.bg} 0%, ${color.border} 100%)`,
-      text: color.text
-    }
-  }
-  return {
-    accent: colors2000s.orange.accent,
-    background: 'linear-gradient(180deg, #ffffff 0%, #f6f8f9 100%)',
-    text: colors2000s.text.primary
-  }
+/** Whole-card colors and readable foregrounds for known and unknown states. */
+const STATUS_STYLES: Record<string, StatusStyle> = {
+  confirmed: { accent: '#31834B', background: '#DCF5E1', text: '#153B20' },
+  pending: { accent: '#A55A00', background: '#FFE6C7', text: '#4A2900' },
+  pending_payment: { accent: '#9B5B00', background: '#FFF0D5', text: '#452800' },
+  cancelled: { accent: '#B64848', background: '#FFDADA', text: '#4C1D1D' },
+  completed: { accent: '#39775A', background: '#DDF1E7', text: '#183C2B' },
+  absent: { accent: '#9B4545', background: '#F9E1DC', text: '#451D1D' },
+  expired: { accent: '#65717D', background: '#E7EBEF', text: '#28333D' }
 }
+
+const UNKNOWN_STATUS_STYLE: StatusStyle = {
+  accent: '#67727D',
+  background: '#F1F3F5',
+  text: '#303943'
+}
+
+export const statusStyle = (status: string): StatusStyle =>
+  STATUS_STYLES[status] ?? UNKNOWN_STATUS_STYLE

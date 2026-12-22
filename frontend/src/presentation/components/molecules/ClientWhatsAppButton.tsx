@@ -43,7 +43,7 @@ export const ClientWhatsAppButton: React.FC<ClientWhatsAppButtonProps> = ({
       title={label}
       aria-label={label}
       onClick={(event) => event.stopPropagation()}
-      className={`inline-flex items-center justify-center gap-1 rounded-lg bg-white px-2 py-1 text-[9px] font-black uppercase tracking-widest border text-green-700 border-green-200 ${TAP_TARGET} ${compact ? `mt-1 ${COMPACT_ON_DESKTOP}` : 'mt-2'}`}
+      className={`inline-flex items-center justify-center gap-1 rounded-lg bg-white px-2 py-1 text-[9px] font-black uppercase tracking-widest border text-green-700 border-green-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020] ${TAP_TARGET} ${compact ? `mt-1 ${COMPACT_ON_DESKTOP}` : 'mt-2'}`}
     >
       <MessageCircle className="w-3 h-3" />
       {compact ? null : label}

@@ -14,6 +14,7 @@ import { argentinaLocalToUtcIso } from '@shared/utils/argentinaTime'
 import { createUuid } from '@shared/utils/uuid'
 
 import { buttonStyles2000s, colors2000s } from '../../../theme/colors'
+import { agendaOrangeSelectionStyle } from '../../lib/calendarStyles'
 import { create2000sModalInputStyle, create2000sModalSurfaceStyle } from '../../lib/surfaceStyles'
 import { FormErrorAlert } from '../molecules/FormErrorAlert'
 
@@ -36,15 +37,15 @@ const Field: React.FC<{ icon?: React.ReactNode; label: string; children: React.R
   label,
   children
 }) => (
-  <div className="space-y-1.5">
-    <label
+  <label className="block space-y-1.5">
+    <span
       className="text-[10px] font-black uppercase tracking-widest ml-1 flex items-center gap-1"
       style={{ color: colors2000s.text.secondary }}
     >
       {icon} {label}
-    </label>
+    </span>
     {children}
-  </div>
+  </label>
 )
 
 /**
@@ -274,7 +275,7 @@ export const NewAppointmentModal: React.FC<NewAppointmentModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-8 py-4 font-black uppercase tracking-widest text-xs transition-all active:scale-95"
+              className="min-h-12 px-8 py-4 font-black uppercase tracking-widest text-xs transition-all active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
               style={buttonStyles2000s.default}
             >
               Cancelar
@@ -282,8 +283,8 @@ export const NewAppointmentModal: React.FC<NewAppointmentModalProps> = ({
             <button
               type="submit"
               disabled={loading || !canSubmit}
-              className="flex-1 font-black py-4 rounded-xl transition-all uppercase tracking-widest text-xs active:scale-95 disabled:opacity-50"
-              style={buttonStyles2000s.selected}
+              className="min-h-12 flex-1 font-black py-4 rounded-xl transition-all uppercase tracking-widest text-xs active:scale-95 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
+              style={agendaOrangeSelectionStyle}
             >
               {loading ? <Loader2 className="w-5 h-5 animate-spin mx-auto" /> : 'Crear Turno'}
             </button>

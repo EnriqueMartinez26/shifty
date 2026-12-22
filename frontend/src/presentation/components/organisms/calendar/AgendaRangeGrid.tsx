@@ -155,7 +155,7 @@ export const AgendaRangeGrid: React.FC<AgendaRangeGridProps> = ({
                       ? `Mostrar menos eventos del ${format(day, 'dd/MM')}`
                       : `Mostrar ${dayEvents.length - MONTH_CELL_EVENTS} eventos más del ${format(day, 'dd/MM')}`
                   }
-                  className="hidden min-h-11 min-w-11 items-center rounded px-1 text-left text-[10px] font-black uppercase tracking-widest md:flex"
+                  className="hidden min-h-12 min-w-12 items-center rounded px-1 text-left text-[10px] font-black uppercase tracking-widest focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020] md:flex"
                   style={{ color: colors2000s.text.secondary }}
                   onClick={() =>
                     setExpandedMonthDays((current) => {

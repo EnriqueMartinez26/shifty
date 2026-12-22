@@ -79,12 +79,12 @@ const ACTION_VIEWS: Record<AppointmentAction, ActionView> = {
 }
 
 /**
- * Blanco tactil minimo de 44x44 (QA movil 2026-10-08: median 30x22 compactos y
+ * Blanco tactil minimo de 48x48 (QA movil 2026-10-08: median 30x22 compactos y
  * 24 de alto con texto). Los botones compactos de las grillas de dia y mes
  * conservan ese minimo tambien en escritorio.
  */
-export const TAP_TARGET = 'min-h-11 min-w-11'
-export const COMPACT_ON_DESKTOP = 'md:min-h-11 md:min-w-11'
+export const TAP_TARGET = 'min-h-12 min-w-12'
+export const COMPACT_ON_DESKTOP = 'md:min-h-12 md:min-w-12'
 
 export const AppointmentActions: React.FC<AppointmentActionsProps> = ({
   status,
@@ -120,7 +120,7 @@ export const AppointmentActions: React.FC<AppointmentActionsProps> = ({
               onAction(action)
             }}
             disabled={busy || blockedReason !== null}
-            className={`inline-flex items-center justify-center gap-1 rounded-lg bg-white px-2 py-1 text-[9px] font-black uppercase tracking-widest border disabled:opacity-50 ${TAP_TARGET} ${compact ? COMPACT_ON_DESKTOP : ''} ${spec.tone}`}
+            className={`inline-flex items-center justify-center gap-1 rounded-lg bg-white px-2 py-1 text-[9px] font-black uppercase tracking-widest border disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020] ${TAP_TARGET} ${compact ? COMPACT_ON_DESKTOP : ''} ${spec.tone}`}
           >
             {spec.icon}
             {compact ? null : spec.label}

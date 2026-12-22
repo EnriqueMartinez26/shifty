@@ -72,7 +72,7 @@ describe('AgendaRangeGrid', () => {
     // El quinto en adelante solo se ve en el telefono, donde el mes es una lista.
     expect(screen.getByText('Evento 5 (compacto)').closest('[class~="md:hidden"]')).not.toBeNull()
     const showMore = screen.getByRole('button', { name: 'Mostrar 2 eventos más del 15/09' })
-    expect(showMore).toHaveClass('hidden', 'md:flex', 'min-h-11', 'min-w-11')
+    expect(showMore).toHaveClass('hidden', 'md:flex', 'min-h-12', 'min-w-12')
     expect(showMore).toHaveAttribute('aria-controls', 'agenda-events-2026-09-15')
     expect(showMore).toHaveAttribute('aria-expanded', 'false')
     expect(screen.getByText('+2 eventos')).toBeInTheDocument()

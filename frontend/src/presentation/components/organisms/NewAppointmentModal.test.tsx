@@ -59,6 +59,23 @@ describe('NewAppointmentModal', () => {
     else delete (Element.prototype as Partial<Element>).scrollIntoView
   })
 
+  it('asocia cada etiqueta visible con su control de formulario', () => {
+    render(<NewAppointmentModal onClose={jest.fn()} />)
+
+    for (const label of [
+      'Servicio',
+      'Profesional',
+      'Fecha',
+      'Hora',
+      'Nombre del cliente',
+      'Teléfono',
+      'Email (Opcional)',
+      'Notas (Opcional)'
+    ]) {
+      expect(screen.getByLabelText(label)).toBeInTheDocument()
+    }
+  })
+
   it('crea un turno pasado en el instante UTC de la hora argentina tipeada', async () => {
     // F11a-01: "13:00" se mandaba como 13:00 UTC. D-20260925-01: se aceptan
     // fechas pasadas para cargar turnos atrasados.
