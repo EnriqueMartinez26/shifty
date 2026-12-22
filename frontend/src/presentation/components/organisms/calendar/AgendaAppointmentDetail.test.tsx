@@ -192,4 +192,42 @@ describe('AgendaAppointmentDetail', () => {
     expect(document.activeElement).toBe(heading)
     heading.remove()
   })
+
+  // Review de #387 (2026-12-22): un clic sobre el texto de la confirmacion deja
+  // el foco en body; el siguiente render lo traia al cierre del detalle, debajo
+  // de la confirmacion, y Escape cerraba el detalle en vez de la confirmacion.
+  it('does not pull focus under another modal dialog that is open on top', () => {
+    const { rerender } = render(
+      <AgendaAppointmentDetail event={appointment} actions={null} onClose={jest.fn()} />
+    )
+    const confirmation = document.createElement('div')
+    confirmation.setAttribute('role', 'alertdialog')
+    confirmation.setAttribute('aria-modal', 'true')
+    document.body.appendChild(confirmation)
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    expect(document.activeElement).toBe(document.body)
+
+    rerender(<AgendaAppointmentDetail event={appointment} actions={null} onClose={jest.fn()} />)
+
+    expect(document.activeElement).toBe(document.body)
+    confirmation.remove()
+  })
+
+  it('falls back to the Agenda heading in the range views, which have no day heading', () => {
+    const opener = document.createElement('button')
+    const agendaHeading = document.createElement('h2')
+    agendaHeading.tabIndex = -1
+    agendaHeading.setAttribute('data-agenda-detail-focus-toolbar', '')
+    document.body.append(opener, agendaHeading)
+    opener.focus()
+
+    const { unmount } = render(
+      <AgendaAppointmentDetail event={appointment} actions={null} onClose={jest.fn()} />
+    )
+    opener.remove()
+    unmount()
+
+    expect(document.activeElement).toBe(agendaHeading)
+    agendaHeading.remove()
+  })
 })

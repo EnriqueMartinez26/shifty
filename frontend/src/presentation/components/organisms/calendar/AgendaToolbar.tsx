@@ -78,7 +78,9 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
       </div>
       <div>
         <h2
-          className="text-2xl font-black uppercase tracking-tight leading-none mb-1"
+          tabIndex={-1}
+          data-agenda-detail-focus-toolbar=""
+          className="text-2xl font-black uppercase tracking-tight leading-none mb-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
           style={{ color: colors2000s.text.primary }}
         >
           Agenda

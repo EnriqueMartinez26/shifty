@@ -41,15 +41,22 @@ export const AgendaAppointmentDetail: React.FC<AgendaAppointmentDetailProps> = (
       }
       const fallback =
         document.querySelector<HTMLElement>('[data-agenda-detail-focus-fallback]') ??
-        document.querySelector<HTMLElement>('[data-agenda-detail-focus-heading]')
+        document.querySelector<HTMLElement>('[data-agenda-detail-focus-heading]') ??
+        document.querySelector<HTMLElement>('[data-agenda-detail-focus-toolbar]')
       fallback?.focus()
     }
   }, [])
 
   // Repara el foco despues de cada render (#387): cancelar, confirmar o liberar
   // desmonta o inhabilita la accion enfocada al refrescar la agenda, el foco
-  // caia en body y Escape ya no llegaba al dialogo. Vuelve al boton de cierre.
+  // caia en body y Escape ya no llegaba al dialogo. Vuelve al boton de cierre,
+  // salvo que haya otro dialogo modal encima (la confirmacion, reprogramar):
+  // el foco no puede quedar debajo de el.
   useEffect(() => {
+    const coveredByAnotherModal = Array.from(
+      document.querySelectorAll('[aria-modal="true"]')
+    ).some((modal) => modal !== dialogRef.current)
+    if (coveredByAnotherModal) return
     const active = document.activeElement
     const lost =
       !active ||
