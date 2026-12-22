@@ -11,6 +11,8 @@ interface ConfirmDialogProps {
   confirmLabel?: string
   /** Texto del boton que no hace nada; por defecto "Cancelar". */
   cancelLabel?: string
+  /** Sube sobre otro dialogo abierto (el detalle de la Agenda, z-50). */
+  stackAboveDialogs?: boolean
 }
 
 /**
@@ -24,7 +26,8 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   onConfirm,
   onCancel,
   confirmLabel = 'Confirmar',
-  cancelLabel = 'Cancelar'
+  cancelLabel = 'Cancelar',
+  stackAboveDialogs = false
 }) => {
   const titleId = useId()
   const cancelRef = useRef<HTMLButtonElement>(null)
@@ -58,7 +61,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       aria-modal="true"
       aria-labelledby={titleId}
       onKeyDown={handleKeyDown}
-      className="fixed inset-0 z-[110] flex items-center justify-center bg-black/40 p-4"
+      className={`fixed inset-0 ${stackAboveDialogs ? 'z-[110]' : 'z-50'} flex items-center justify-center bg-black/40 p-4`}
     >
       <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl space-y-6">
         <p id={titleId} className="text-sm font-bold text-gray-700">

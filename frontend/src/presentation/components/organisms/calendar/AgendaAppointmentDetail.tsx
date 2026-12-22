@@ -39,9 +39,27 @@ export const AgendaAppointmentDetail: React.FC<AgendaAppointmentDetailProps> = (
         previousFocusRef.current.focus()
         return
       }
-      document.querySelector<HTMLElement>('[data-agenda-detail-focus-fallback]')?.focus()
+      const fallback =
+        document.querySelector<HTMLElement>('[data-agenda-detail-focus-fallback]') ??
+        document.querySelector<HTMLElement>('[data-agenda-detail-focus-heading]')
+      fallback?.focus()
     }
   }, [])
+
+  // Repara el foco despues de cada render (#387): cancelar, confirmar o liberar
+  // desmonta o inhabilita la accion enfocada al refrescar la agenda, el foco
+  // caia en body y Escape ya no llegaba al dialogo. Vuelve al boton de cierre.
+  useEffect(() => {
+    const active = document.activeElement
+    const lost =
+      !active ||
+      active === document.body ||
+      !active.isConnected ||
+      (active instanceof HTMLButtonElement &&
+        active.disabled &&
+        Boolean(dialogRef.current?.contains(active)))
+    if (lost) closeButtonRef.current?.focus()
+  })
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') {
@@ -58,10 +76,13 @@ export const AgendaAppointmentDetail: React.FC<AgendaAppointmentDetailProps> = (
     const first = focusable[0]
     const last = focusable[focusable.length - 1]
     if (!first || !last) return
-    if (event.shiftKey && document.activeElement === first) {
+    // -1: el foco esta en el propio dialogo (clic sobre texto) o en un control
+    // que dejo de ser enfocable; los dos sentidos vuelven a los extremos.
+    const index = focusable.indexOf(document.activeElement as HTMLElement)
+    if (event.shiftKey && index <= 0) {
       event.preventDefault()
       last.focus()
-    } else if (!event.shiftKey && document.activeElement === last) {
+    } else if (!event.shiftKey && (index === -1 || index === focusable.length - 1)) {
       event.preventDefault()
       first.focus()
     }
@@ -82,8 +103,9 @@ export const AgendaAppointmentDetail: React.FC<AgendaAppointmentDetailProps> = (
         role="dialog"
         aria-modal="true"
         aria-labelledby="agenda-appointment-detail-title"
+        tabIndex={-1}
         onKeyDown={handleKeyDown}
-        className="my-auto w-full max-w-xl rounded-[8px] border p-5 shadow-xl sm:p-7"
+        className="my-auto w-full max-w-xl rounded-[8px] border p-5 shadow-xl focus:outline-none sm:p-7"
         style={{ background: 'white', borderColor: colors2000s.border.default }}
       >
         <div className="flex items-start justify-between gap-4">
@@ -148,7 +170,11 @@ export const AgendaAppointmentDetail: React.FC<AgendaAppointmentDetailProps> = (
             <dt className="font-bold" style={{ color: colors2000s.text.secondary }}>
               Estado
             </dt>
-            <dd className="mt-1 break-words font-black" style={{ color: colors2000s.text.primary }}>
+            <dd
+              aria-live="polite"
+              className="mt-1 break-words font-black"
+              style={{ color: colors2000s.text.primary }}
+            >
               {bookingStatusLabel(event.status)}
             </dd>
           </div>

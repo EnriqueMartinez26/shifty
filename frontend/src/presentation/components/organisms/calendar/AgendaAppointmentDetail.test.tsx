@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 
 import { AgendaAppointmentDetail } from './AgendaAppointmentDetail'
 import type { UnifiedCalendarEvent } from '../../../lib/calendarEvents'
@@ -73,5 +73,123 @@ describe('AgendaAppointmentDetail', () => {
 
     expect(document.activeElement).toBe(attendedSummary)
     attendedDetails.remove()
+  })
+
+  // QA 2026-12 (#387): cancelar desde el detalle desmontaba "Cancelar turno",
+  // el foco caia en body y Escape dejaba de cerrar el detalle.
+  it('keeps focus inside the detail when the focused action unmounts, and Escape still closes', () => {
+    const onClose = jest.fn()
+    const { rerender } = render(
+      <AgendaAppointmentDetail
+        event={appointment}
+        actions={<button type="button">Cancelar turno</button>}
+        onClose={onClose}
+      />
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Carla Ruiz' })
+    within(dialog).getByRole('button', { name: 'Cancelar turno' }).focus()
+
+    rerender(
+      <AgendaAppointmentDetail
+        event={{ ...appointment, status: 'cancelled' }}
+        actions={null}
+        onClose={onClose}
+      />
+    )
+
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole('button', { name: 'Cerrar detalle del turno' })
+    )
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('moves focus to the close button when the focused action becomes disabled', () => {
+    const { rerender } = render(
+      <AgendaAppointmentDetail
+        event={appointment}
+        actions={<button type="button">Confirmar turno</button>}
+        onClose={jest.fn()}
+      />
+    )
+    screen.getByRole('button', { name: 'Confirmar turno' }).focus()
+
+    rerender(
+      <AgendaAppointmentDetail
+        event={appointment}
+        actions={
+          <button type="button" disabled>
+            Confirmar turno
+          </button>
+        }
+        onClose={jest.fn()}
+      />
+    )
+
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Cerrar detalle del turno' })
+    )
+  })
+
+  it('announces the status change politely', () => {
+    const { rerender } = render(
+      <AgendaAppointmentDetail event={appointment} actions={null} onClose={jest.fn()} />
+    )
+    rerender(
+      <AgendaAppointmentDetail
+        event={{ ...appointment, status: 'cancelled' }}
+        actions={null}
+        onClose={jest.fn()}
+      />
+    )
+
+    const status = screen.getByText('Cancelado')
+    expect(status).toHaveAttribute('aria-live', 'polite')
+  })
+
+  it('wraps Tab and Shift+Tab inside the detail, also from the dialog itself', () => {
+    render(
+      <AgendaAppointmentDetail
+        event={appointment}
+        actions={<button type="button">Confirmar turno</button>}
+        onClose={jest.fn()}
+      />
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Carla Ruiz' })
+    const close = screen.getByRole('button', { name: 'Cerrar detalle del turno' })
+    const action = screen.getByRole('button', { name: 'Confirmar turno' })
+
+    fireEvent.keyDown(close, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(action)
+    fireEvent.keyDown(action, { key: 'Tab' })
+    expect(document.activeElement).toBe(close)
+
+    // Un clic sobre texto deja el foco en el propio dialogo (tabIndex -1):
+    // Shift+Tab desde ahi tampoco sale al fondo.
+    dialog.focus()
+    expect(document.activeElement).toBe(dialog)
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(action)
+    dialog.focus()
+    fireEvent.keyDown(dialog, { key: 'Tab' })
+    expect(document.activeElement).toBe(close)
+  })
+
+  it('falls back to the day heading when neither the opener nor the attended section exist', () => {
+    const opener = document.createElement('button')
+    const heading = document.createElement('h3')
+    heading.tabIndex = -1
+    heading.setAttribute('data-agenda-detail-focus-heading', '')
+    document.body.append(opener, heading)
+    opener.focus()
+
+    const { unmount } = render(
+      <AgendaAppointmentDetail event={appointment} actions={null} onClose={jest.fn()} />
+    )
+    opener.remove()
+    unmount()
+
+    expect(document.activeElement).toBe(heading)
+    heading.remove()
   })
 })

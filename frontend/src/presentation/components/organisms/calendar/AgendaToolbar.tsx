@@ -1,13 +1,18 @@
 import React from 'react'
 
-import { format } from 'date-fns'
+import { addDays, format } from 'date-fns'
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, Plus } from 'lucide-react'
 
 import { buttonStyles2000s, colors2000s } from '../../../../theme/colors'
-import { formatAgendaDateLabel } from '../../../lib/agendaDate'
+import { dateFromAgendaKey, formatAgendaDateLabel } from '../../../lib/agendaDate'
 import { agendaOrangeSelectionStyle, fieldStyle, panelStyle } from '../../../lib/calendarStyles'
 
 export type CalendarView = 'daily' | 'day' | 'week' | 'month' | 'list'
+
+const nextAgendaKey = (key: string): string | null => {
+  const date = dateFromAgendaKey(key)
+  return date ? format(addDays(date, 1), 'yyyy-MM-dd') : null
+}
 
 const VIEW_LABELS: Record<CalendarView, string> = {
   daily: 'Agenda del día',
@@ -145,8 +150,13 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
       <button
         type="button"
         onClick={onTomorrow}
+        aria-pressed={format(selectedDate, 'yyyy-MM-dd') === nextAgendaKey(todayKey)}
         className="min-h-12 min-w-12 px-4 py-2 text-sm font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
-        style={buttonStyles2000s.default}
+        style={
+          format(selectedDate, 'yyyy-MM-dd') === nextAgendaKey(todayKey)
+            ? agendaOrangeSelectionStyle
+            : buttonStyles2000s.default
+        }
       >
         Mañana
       </button>

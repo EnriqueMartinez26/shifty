@@ -118,7 +118,9 @@ const truncatedAgendaMessage = (
 }
 
 export const CalendarContainer: React.FC = () => {
-  const { confirm, confirmDialog } = useConfirm()
+  // Las acciones del detalle del turno piden confirmacion con el detalle
+  // abierto: la confirmacion va por encima (solo en la Agenda, #387).
+  const { confirm, confirmDialog } = useConfirm({ stackAboveDialogs: true })
   const { user } = useAuth()
   // Roles canonicos (legacy 'admin'/'staff' incluidos), como el backend (FF-14).
   const canReleaseAppointments = hasAnyRole(
@@ -155,7 +157,7 @@ export const CalendarContainer: React.FC = () => {
   const [isPhone, setIsPhone] = useState(isPhoneViewport)
   const [mobileSingleDay, setMobileSingleDay] = useState(false)
   // La preferencia persistida sigue siendo la de escritorio; en el teléfono
-  // cada instancia arranca en lista y permite elegir cualquiera de las vistas.
+  // cada instancia arranca en la Agenda del día y permite elegir cualquier vista.
   const [view, setView] = useState<CalendarView>(() => initialAgendaView(user?.public_id))
   const [mobileView, setMobileView] = useState<CalendarView>('daily')
   const activeView: CalendarView = isPhone ? mobileView : view
