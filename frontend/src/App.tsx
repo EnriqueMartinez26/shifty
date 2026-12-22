@@ -81,7 +81,7 @@ const ProtectedRoute = ({
   // al inicio del area, como siempre. Sin bucle: la Agenda, /dashboard y
   // /control-global solo piden la sesion y el rol que las elige.
   if (allowedRoles && user && !hasAnyRole(user.role, allowedRoles, user.is_global_admin)) {
-    const destino = arrivedFromLogin(state)
+    const destino = arrivedFromLogin(state, user.public_id)
       ? getEntryRoute(user.role, user.is_global_admin)
       : getDefaultAppRoute(user.role, user.is_global_admin)
     return <Navigate to={destino} replace />

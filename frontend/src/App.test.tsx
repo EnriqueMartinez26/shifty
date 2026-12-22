@@ -4,7 +4,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { Outlet } from 'react-router'
 
 import App from './App'
-import { AFTER_LOGIN_STATE } from './presentation/lib/returnPath'
+import { afterLoginState } from './presentation/lib/returnPath'
 
 /**
  * Caracterizacion de la tabla de rutas (F12-06): ruta x rol -> que pagina
@@ -108,15 +108,19 @@ jest.mock('./presentation/pages/NotFound', () => mockPage('NotFound'))
 jest.mock('./presentation/pages/Unsubscribe', () => mockPage('Unsubscribe'))
 
 const SESIONES = {
-  super_admin: { role: 'super_admin', is_global_admin: true },
+  super_admin: { public_id: 'usr-super_admin', role: 'super_admin', is_global_admin: true },
   // Un admin de tienda con la llave global cuenta como super admin.
-  admin_con_llave_global: { role: 'store_admin', is_global_admin: true },
-  store_admin: { role: 'store_admin', is_global_admin: false },
-  professional: { role: 'professional', is_global_admin: false },
-  receptionist: { role: 'receptionist', is_global_admin: false },
-  client: { role: 'client', is_global_admin: false },
-  admin_legacy: { role: 'admin', is_global_admin: false },
-  staff_legacy: { role: 'staff', is_global_admin: false }
+  admin_con_llave_global: {
+    public_id: 'usr-admin_con_llave_global',
+    role: 'store_admin',
+    is_global_admin: true
+  },
+  store_admin: { public_id: 'usr-store_admin', role: 'store_admin', is_global_admin: false },
+  professional: { public_id: 'usr-professional', role: 'professional', is_global_admin: false },
+  receptionist: { public_id: 'usr-receptionist', role: 'receptionist', is_global_admin: false },
+  client: { public_id: 'usr-client', role: 'client', is_global_admin: false },
+  admin_legacy: { public_id: 'usr-admin_legacy', role: 'admin', is_global_admin: false },
+  staff_legacy: { public_id: 'usr-staff_legacy', role: 'staff', is_global_admin: false }
 } as const
 
 type NombreSesion = keyof typeof SESIONES
@@ -304,13 +308,32 @@ describe('rutas del panel por rol al volver del login', () => {
 
   it.each(RECHAZOS)('$ruta con $sesion abre la entrada del rol', async (caso) => {
     mockAuth = conSesion(caso.sesion)
-    window.history.pushState({ usr: AFTER_LOGIN_STATE, key: 'login', idx: 0 }, '', caso.ruta)
+    const marca = afterLoginState(SESIONES[caso.sesion].public_id)
+    window.history.pushState({ usr: marca, key: 'login', idx: 0 }, '', caso.ruta)
     render(<App />)
 
     const inicio = destinoDeInicio(caso.sesion)
     await esperar(inicio.ruta, inicio.marcadores)
     expect(window.history.state?.usr ?? null).toBeNull()
   })
+
+  // Hallazgo de la revision independiente (2026-12-22): la marca queda en el
+  // historial; si otra persona inicia sesion en la misma pestaña y vuelve
+  // atras a esa entrada, la marca ajena no cambia su destino.
+  it.each(RECHAZOS)(
+    '$ruta con $sesion y la marca de otro usuario va al inicio del area',
+    async (caso) => {
+      mockAuth = conSesion(caso.sesion)
+      window.history.pushState(
+        { usr: afterLoginState('usr-otra-persona'), key: 'atras', idx: 0 },
+        '',
+        caso.ruta
+      )
+      render(<App />)
+
+      await esperar(INICIO_PANEL.ruta, INICIO_PANEL.marcadores)
+    }
+  )
 })
 
 describe('rutas del panel sin sesion', () => {

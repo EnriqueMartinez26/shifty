@@ -13,7 +13,7 @@ import { Icon2000s } from '../components/legacy/Icon2000s'
 import { AuthShell } from '../components/organisms/AuthShell'
 import { getEntryRoute } from '../context/roles'
 import { useLogin } from '../hooks/useLogin'
-import { AFTER_LOGIN_STATE, safeReturnPath } from '../lib/returnPath'
+import { afterLoginState, safeReturnPath } from '../lib/returnPath'
 import { create2000sInputStyle } from '../lib/surfaceStyles'
 
 const inputStyle = create2000sInputStyle()
@@ -54,7 +54,7 @@ const LoginPage: React.FC = () => {
         getEntryRoute(currentUser.role, currentUser.is_global_admin)
       // La marca deja que la guarda mande una ruta de otro rol a la entrada
       // del rol en vez de al inicio del area (revision de #381, 2026-12-22).
-      void navigate(target, { replace: true, state: AFTER_LOGIN_STATE })
+      void navigate(target, { replace: true, state: afterLoginState(currentUser.public_id) })
     } catch (error: unknown) {
       setError(getErrorMessage(error, 'Error al iniciar sesión'))
     }

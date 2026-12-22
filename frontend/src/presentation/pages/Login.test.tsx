@@ -22,7 +22,11 @@ jest.mock('../hooks/useLogin', () => ({
 const Ubicacion = () => {
   const { pathname, search, hash, state } = useLocation()
   return (
-    <p data-testid="ubicacion" data-despues-del-login={String(arrivedFromLogin(state))}>
+    <p
+      data-testid="ubicacion"
+      data-despues-del-login={String(arrivedFromLogin(state, 'usr-a'))}
+      data-marca-ajena={String(arrivedFromLogin(state, 'usr-b'))}
+    >
       {`${pathname}${search}${hash}`}
     </p>
   )
@@ -235,6 +239,15 @@ describe('LoginPage: destino después de autenticar', () => {
 
     await destino()
     expect(screen.getByTestId('ubicacion')).toHaveAttribute('data-despues-del-login', 'true')
+  })
+
+  it('la marca es de quien inició sesión y no vale para otra persona', async () => {
+    entrarDesde('/dashboard/settings', { role: 'receptionist' })
+
+    await destino()
+    const ubicacion = screen.getByTestId('ubicacion')
+    expect(ubicacion).toHaveAttribute('data-despues-del-login', 'true')
+    expect(ubicacion).toHaveAttribute('data-marca-ajena', 'false')
   })
 })
 

@@ -38,9 +38,14 @@ export const safeReturnPath = (
 /**
  * Marca de la navegacion que hace el login (revision de #381, 2026-12-22).
  * Con ella la guarda manda una ruta de otro rol a la entrada del rol (la
- * Agenda); sin ella, con la sesion ya activa, al inicio del area.
+ * Agenda); sin ella, con la sesion ya activa, al inicio del area. Lleva el
+ * `public_id` de quien inicio sesion: la entrada del historial sobrevive al
+ * logout, y la marca de otra persona en la misma pestaña no vale.
  */
-export const AFTER_LOGIN_STATE = { afterLogin: true } as const
+export const afterLoginState = (userId: string) => ({ afterLogin: userId })
 
-export const arrivedFromLogin = (state: unknown): boolean =>
-  typeof state === 'object' && state !== null && Reflect.get(state, 'afterLogin') === true
+export const arrivedFromLogin = (state: unknown, userId: string | undefined): boolean =>
+  userId !== undefined &&
+  typeof state === 'object' &&
+  state !== null &&
+  Reflect.get(state, 'afterLogin') === userId
