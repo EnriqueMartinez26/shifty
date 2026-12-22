@@ -197,6 +197,15 @@ describe('AgendaEventPill: vista mes compacta', () => {
     expect(within(actions).getByRole('link', { name: 'Invitar a volver' })).toBeInTheDocument()
   })
 
+  // Review de #386/#387 (2026-12-22): "Ver turno" con px-4 medía unos 72 px de
+  // contenido minimo en una tarjeta de unos 74 px a 1280.
+  it('"Ver turno" usa el boton compacto sin perder el objetivo tactil', () => {
+    render(<AgendaEventPill event={appointment} compact actions={null} onViewDetails={jest.fn()} />)
+    const button = screen.getByRole('button', { name: 'Ver turno' })
+    expect(button).toHaveClass('min-h-12', 'px-2', 'text-xs')
+    expect(button).not.toHaveClass('px-4')
+  })
+
   it('lista y semana conservan la columna de hora', () => {
     render(<AgendaEventPill event={appointment} actions={null} />)
     const card = screen.getByText('Carla Ruiz').closest('article')
