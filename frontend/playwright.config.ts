@@ -15,6 +15,11 @@ export default defineConfig({
   timeout: 60_000,
   expect: { timeout: 10_000 },
   fullyParallel: false,
+  // Un solo worker: todo el stack comparte la IP de loopback y el rate limit
+  // de /auth/ (12 por minuto, docker-compose.yml) es por IP. entrada-agenda.spec
+  // reparte su cupo minuto a minuto y eso solo vale si nadie más lo consume a
+  // la vez.
+  workers: 1,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [['github'], ['html', { open: 'never' }]] : 'list',
   use: {
@@ -22,5 +27,14 @@ export default defineConfig({
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure'
   },
-  projects: [{ name: 'movil', use: { ...devices['Pixel 7'] } }]
+  projects: [
+    { name: 'movil', use: { ...devices['Pixel 7'] } },
+    // La entrada a la Agenda se prueba también en escritorio; la reserva
+    // pública sigue siendo solo móvil.
+    {
+      name: 'escritorio',
+      use: { ...devices['Desktop Chrome'] },
+      testMatch: /entrada-agenda\.spec\.ts$/
+    }
+  ]
 })

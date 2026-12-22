@@ -9,7 +9,8 @@ import { LoadingScreen } from './presentation/components/molecules/LoadingScreen
 import { AnalyticsConsent } from './presentation/components/organisms/AnalyticsConsent'
 import { AuthShell } from './presentation/components/organisms/AuthShell'
 import { AuthProvider, useAuth } from './presentation/context/AuthContext'
-import { getDefaultAppRoute, hasAnyRole } from './presentation/context/roles'
+import { getDefaultAppRoute, getEntryRoute, hasAnyRole } from './presentation/context/roles'
+import { arrivedFromLogin } from './presentation/lib/returnPath'
 import { PUBLIC_ROUTES, SESSION_ROUTES, type AppRoute } from './presentation/routes/appRoutes'
 import { buttonStyles2000s, colors2000s } from './theme/colors'
 
@@ -69,14 +70,21 @@ const ProtectedRoute = ({
   allowedRoles?: readonly string[]
 }) => {
   const { token, isLoading, user, sessionUnavailable } = useAuth()
-  const { pathname, search } = useLocation()
+  const { pathname, search, hash, state } = useLocation()
 
   if (isLoading) return <LoadingScreen />
   if (!token && sessionUnavailable) return <SessionUnavailable />
-  // Se recuerda adonde iba: el login vuelve ahi si es segura (FF-36).
-  if (!token) return <Navigate to="/login" replace state={{ from: pathname + search }} />
+  // Se recuerda adonde iba, con query y hash: el login vuelve ahi si es segura (FF-36).
+  if (!token) return <Navigate to="/login" replace state={{ from: pathname + search + hash }} />
+  // Una ruta de otro rol: si la abrio el login, va a la entrada del rol (la
+  // Agenda), como el login sin un retorno valido; con la sesion ya activa,
+  // al inicio del area, como siempre. Sin bucle: la Agenda, /dashboard y
+  // /control-global solo piden la sesion y el rol que las elige.
   if (allowedRoles && user && !hasAnyRole(user.role, allowedRoles, user.is_global_admin)) {
-    return <Navigate to={getDefaultAppRoute(user.role, user.is_global_admin)} replace />
+    const destino = arrivedFromLogin(state, user.public_id)
+      ? getEntryRoute(user.role, user.is_global_admin)
+      : getDefaultAppRoute(user.role, user.is_global_admin)
+    return <Navigate to={destino} replace />
   }
 
   return children
@@ -89,7 +97,7 @@ const RootRedirect = () => {
   if (!token && sessionUnavailable) return <SessionUnavailable />
   if (!token) return <Navigate to="/login" replace />
 
-  return <Navigate to={getDefaultAppRoute(user?.role, user?.is_global_admin)} replace />
+  return <Navigate to={getEntryRoute(user?.role, user?.is_global_admin)} replace />
 }
 
 const ReconnectingBanner = () => {
