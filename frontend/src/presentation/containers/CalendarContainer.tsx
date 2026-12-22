@@ -32,6 +32,8 @@ import { ClientWhatsAppButton } from '../components/molecules/ClientWhatsAppButt
 import { NoEmailCancelNudge } from '../components/molecules/NoEmailCancelNudge'
 import { QueryErrorNotice } from '../components/molecules/QueryErrorNotice'
 import { AbsencesTimeline } from '../components/organisms/calendar/AbsencesTimeline'
+import { AgendaAppointmentDetail } from '../components/organisms/calendar/AgendaAppointmentDetail'
+import { AgendaDailyList } from '../components/organisms/calendar/AgendaDailyList'
 import { AgendaDayView } from '../components/organisms/calendar/AgendaDayView'
 import { AgendaEventPill } from '../components/organisms/calendar/AgendaEventPill'
 import { AgendaListView } from '../components/organisms/calendar/AgendaListView'
@@ -60,6 +62,11 @@ import { useConfirm } from '../hooks/useConfirm'
 import { useManagedStaff } from '../hooks/useManagedStaff'
 import { useStoreSettings } from '../hooks/useStores'
 import { useStoreWriteAccess } from '../hooks/useStoreWriteAccess'
+import {
+  currentArgentinaDateKey,
+  dateFromAgendaKey,
+  formatAgendaDateLabel
+} from '../lib/agendaDate'
 import { initialAgendaView, saveAgendaView } from '../lib/agendaViewPreference'
 import {
   NO_EVENTS,
@@ -101,6 +108,9 @@ const truncatedAgendaMessage = (
   if (view === 'day') {
     return `Se muestran ${shown} de ${total} turnos de este día. El día también supera el límite; usá Anterior o Siguiente para revisar otros días.`
   }
+  if (view === 'daily') {
+    return `Se muestran ${shown} de ${total} turnos de este día. El día también supera el límite; usá Anterior o Siguiente para revisar otros días.`
+  }
   if (view === 'week') {
     return `Se muestran ${shown} de ${total} turnos de esta semana. Usá Anterior o Siguiente para revisar otras semanas.`
   }
@@ -136,14 +146,58 @@ export const CalendarContainer: React.FC = () => {
   // 402; cancelar y liberar siguen (D-20260930-12).
   const writeAccess = useStoreWriteAccess()
   const readOnlyReason = writeAccess.readOnly ? writeAccess.reason : null
-  const [selectedDate, setSelectedDate] = useState(new Date())
+  const [todayKey, setTodayKey] = useState(currentArgentinaDateKey)
+  const [now, setNow] = useState(() => new Date())
+  const [selectedDate, setSelectedDate] = useState(
+    () => dateFromAgendaKey(currentArgentinaDateKey()) ?? new Date()
+  )
+  const hasExplicitDateSelection = useRef(false)
   const [isPhone, setIsPhone] = useState(isPhoneViewport)
   const [mobileSingleDay, setMobileSingleDay] = useState(false)
   // La preferencia persistida sigue siendo la de escritorio; en el teléfono
   // cada instancia arranca en lista y permite elegir cualquiera de las vistas.
   const [view, setView] = useState<CalendarView>(() => initialAgendaView(user?.public_id))
-  const [mobileView, setMobileView] = useState<CalendarView>('list')
+  const [mobileView, setMobileView] = useState<CalendarView>('daily')
   const activeView: CalendarView = isPhone ? mobileView : view
+
+  useEffect(() => {
+    const refreshBusinessClock = () => {
+      const currentNow = new Date()
+      const nextTodayKey = currentArgentinaDateKey(currentNow)
+      setNow(currentNow)
+      setTodayKey(nextTodayKey)
+      if (!hasExplicitDateSelection.current) {
+        const nextToday = dateFromAgendaKey(nextTodayKey)
+        if (nextToday) setSelectedDate(nextToday)
+      }
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refreshBusinessClock()
+    }
+    const interval = window.setInterval(refreshBusinessClock, 60_000)
+    window.addEventListener('focus', refreshBusinessClock)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.clearInterval(interval)
+      window.removeEventListener('focus', refreshBusinessClock)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [])
+
+  const todayDate = dateFromAgendaKey(todayKey) ?? selectedDate
+  const setExplicitDate = (date: Date) => {
+    hasExplicitDateSelection.current = true
+    setSelectedDate(date)
+  }
+  const selectToday = () => {
+    hasExplicitDateSelection.current = false
+    setSelectedDate(todayDate)
+  }
+  const selectTomorrow = () => setExplicitDate(addDays(todayDate, 1))
+  const selectDateKey = (dateKey: string) => {
+    const nextDate = dateFromAgendaKey(dateKey)
+    if (nextDate) setExplicitDate(nextDate)
+  }
 
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return
@@ -185,19 +239,20 @@ export const CalendarContainer: React.FC = () => {
     scope: string
   } | null>(null)
   const [isNewAppointmentOpen, setIsNewAppointmentOpen] = useState(false)
+  const [detailAppointmentId, setDetailAppointmentId] = useState<string | null>(null)
   // El panel de bloqueos se remonta con `key` al elegir otro bloqueo: sin
   // efecto que copie el bloqueo al formulario (regla 27).
   const [blockToEdit, setBlockToEdit] = useState<EditableBlock | null>(null)
   const [rescheduleTarget, setRescheduleTarget] = useState<ReschedulableAppointment | null>(null)
 
   const rangeStart = useMemo(() => {
-    if (activeView === 'day' || activeView === 'list') return selectedDate
+    if (activeView === 'daily' || activeView === 'day' || activeView === 'list') return selectedDate
     if (activeView === 'week') return startOfWeek(selectedDate, { weekStartsOn: 1 })
     return startOfMonth(selectedDate)
   }, [activeView, selectedDate])
 
   const rangeEnd = useMemo(() => {
-    if (activeView === 'day') return selectedDate
+    if (activeView === 'daily' || activeView === 'day') return selectedDate
     if (activeView === 'list') {
       return isPhone && mobileSingleDay ? selectedDate : addDays(selectedDate, 13)
     }
@@ -294,6 +349,12 @@ export const CalendarContainer: React.FC = () => {
   const eventsByDay = useMemo(() => groupEventsByDay(unifiedEvents), [unifiedEvents])
 
   const eventsForSelectedDate = eventsByDay.get(dateStr) ?? NO_EVENTS
+  const detailAppointment = detailAppointmentId
+    ? (unifiedEvents.find(
+        (event): event is Extract<UnifiedCalendarEvent, { type: 'appointment' | 'absence' }> =>
+          event.id === detailAppointmentId && event.type !== 'block'
+      ) ?? null)
+    : null
 
   // Horario efectivo de cada profesional el dia elegido (FF-03): el suyo o,
   // sin ninguna franja cargada, el del local (D-20260929-01). `null` = todavia
@@ -487,6 +548,7 @@ export const CalendarContainer: React.FC = () => {
   }
 
   const navigateDate = (direction: -1 | 1) => {
+    hasExplicitDateSelection.current = true
     if (activeView === 'month') {
       const preferredDay = monthAnchorDay.current ?? selectedDate.getDate()
       monthAnchorDay.current = preferredDay
@@ -497,6 +559,7 @@ export const CalendarContainer: React.FC = () => {
       return
     }
     const days = activeView === 'week' ? 7 : 1
+    hasExplicitDateSelection.current = true
     setSelectedDate((prev) => (direction < 0 ? subDays(prev, days) : addDays(prev, days)))
   }
   const goPrev = () => navigateDate(-1)
@@ -566,6 +629,10 @@ export const CalendarContainer: React.FC = () => {
       key={`${event.type}-${event.id}`}
       event={event}
       compact={compact}
+      onViewDetails={(selectedEvent) => {
+        if (selectedEvent.type !== 'block') setDetailAppointmentId(selectedEvent.id)
+      }}
+      showActions
       actions={
         <>
           {renderActions(event, compact)}
@@ -580,16 +647,33 @@ export const CalendarContainer: React.FC = () => {
       {confirmDialog}
       <AgendaToolbar
         view={activeView}
+        todayKey={todayKey}
         mobileList={isPhone}
         mobileSingleDay={mobileSingleDay}
         onToggleMobileRange={() => setMobileSingleDay((singleDay) => !singleDay)}
         selectedDate={selectedDate}
+        onToday={selectToday}
+        onTomorrow={selectTomorrow}
+        onDateChange={selectDateKey}
         onPrev={goPrev}
         onNext={goNext}
         onViewChange={changeView}
         onNewAppointment={() => setIsNewAppointmentOpen(true)}
         readOnlyReason={readOnlyReason}
       />
+
+      {detailAppointment && (
+        <AgendaAppointmentDetail
+          event={detailAppointment}
+          actions={
+            <>
+              {renderActions(detailAppointment, false)}
+              {renderClientWhatsApp(detailAppointment, false)}
+            </>
+          }
+          onClose={() => setDetailAppointmentId(null)}
+        />
+      )}
 
       <QueryErrorNotice
         error={agendaQuery.error ?? staffError ?? blocksQuery.error}
@@ -651,6 +735,14 @@ export const CalendarContainer: React.FC = () => {
               {renderClientWhatsApp(event, true)}
             </>
           )}
+        />
+      )}
+      {!isRangeLoading && activeView === 'daily' && !hasAgendaLoadError && (
+        <AgendaDailyList
+          dateLabel={formatAgendaDateLabel(dateStr)}
+          now={now}
+          events={eventsForSelectedDate}
+          renderEvent={(event) => renderEventPill(event, false)}
         />
       )}
       {isRangeLoading && (

@@ -110,7 +110,7 @@ const confirmarCancelacion = async () =>
   )
 
 const cardOf = (clientName: string) => {
-  const card = screen.getByText(clientName).closest('.absolute')
+  const card = screen.getByText(clientName).closest('article')
   if (!(card instanceof HTMLElement)) throw new Error(`No encontre la tarjeta de ${clientName}`)
   return card
 }
@@ -350,6 +350,7 @@ describe('CalendarContainer - fuera de horario por profesional (FF-03)', () => {
 
   it('sin franjas usa el horario del local; con franjas pero no ese dia, todo fuera de horario', () => {
     render(<CalendarContainer />)
+    fireEvent.click(screen.getByRole('button', { name: 'Día' }))
 
     // Grilla 10-18 (el horario del local). Ana lo cubre entero; Beto no
     // atiende el domingo: su columna es un solo tramo gris.
