@@ -130,3 +130,32 @@ describe('AgendaRangeGrid', () => {
     ).toBeInTheDocument()
   })
 })
+
+// Review de #386 (2026-12-22): a 1280x900 la tarjeta del mes medía 89 px. Desde
+// md el mes junta celdas y separacion; la semana y el telefono no cambian.
+describe('AgendaRangeGrid: espacio de la tarjeta', () => {
+  it('en mes, desde md la celda y la grilla usan p-2 y gap-2', () => {
+    const { container } = render(
+      <AgendaRangeGrid days={days} eventsByDay={eventsByDay} compact renderEvent={renderEvent} />
+    )
+    expect(container.querySelector('.grid')).toHaveClass('gap-4', 'md:gap-2')
+    expect(screen.getByText('15/09').closest('[data-day]')).toHaveClass('p-4', 'md:p-2')
+  })
+
+  it('en semana conserva p-4 y gap-4', () => {
+    const { container } = render(
+      <AgendaRangeGrid
+        days={days}
+        eventsByDay={eventsByDay}
+        compact={false}
+        renderEvent={renderEvent}
+      />
+    )
+    const grid = container.querySelector('.grid')
+    expect(grid).toHaveClass('gap-4')
+    expect(grid?.className).not.toContain('md:gap-2')
+    const cell = screen.getByText('15/09').closest('[data-day]')
+    expect(cell).toHaveClass('p-4')
+    expect(cell?.className).not.toContain('md:p-2')
+  })
+})
