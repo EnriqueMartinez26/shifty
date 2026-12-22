@@ -53,9 +53,9 @@ export const AgendaAppointmentDetail: React.FC<AgendaAppointmentDetailProps> = (
   // salvo que haya otro dialogo modal encima (la confirmacion, reprogramar):
   // el foco no puede quedar debajo de el.
   useEffect(() => {
-    const coveredByAnotherModal = Array.from(
-      document.querySelectorAll('[aria-modal="true"]')
-    ).some((modal) => modal !== dialogRef.current)
+    const coveredByAnotherModal = Array.from(document.querySelectorAll('[aria-modal="true"]')).some(
+      (modal) => modal !== dialogRef.current
+    )
     if (coveredByAnotherModal) return
     const active = document.activeElement
     const lost =
