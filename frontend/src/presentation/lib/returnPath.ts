@@ -34,3 +34,13 @@ export const safeReturnPath = (
 
   return `${pathname}${url.search}${url.hash}`
 }
+
+/**
+ * Marca de la navegacion que hace el login (revision de #381, 2026-12-22).
+ * Con ella la guarda manda una ruta de otro rol a la entrada del rol (la
+ * Agenda); sin ella, con la sesion ya activa, al inicio del area.
+ */
+export const AFTER_LOGIN_STATE = { afterLogin: true } as const
+
+export const arrivedFromLogin = (state: unknown): boolean =>
+  typeof state === 'object' && state !== null && Reflect.get(state, 'afterLogin') === true

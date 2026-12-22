@@ -4,6 +4,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { Outlet } from 'react-router'
 
 import App from './App'
+import { AFTER_LOGIN_STATE } from './presentation/lib/returnPath'
 
 /**
  * Caracterizacion de la tabla de rutas (F12-06): ruta x rol -> que pagina
@@ -206,9 +207,11 @@ const CASOS_PANEL = RUTAS_PANEL.flatMap((r) =>
   TODOS.map((sesion) => ({ ...r, sesion, permitido: r.permitidos.includes(sesion) }))
 )
 
-// 2026-12-21: la raiz, y la guarda de una ruta de otro rol, abren la Agenda
-// para los roles de tienda (antes '/dashboard'); la superadministracion global
-// sigue en /control-global y el cliente, que no tiene Agenda, en /dashboard.
+// 2026-12-21: la raiz, y la ruta de otro rol a la que vuelve el login, abren
+// la Agenda para los roles de tienda (antes '/dashboard'); la
+// superadministracion global sigue en /control-global y el cliente, que no
+// tiene Agenda, en /dashboard. Con la sesion ya activa, la ruta de otro rol
+// sigue llevando a /dashboard (revision de #381, 2026-12-22).
 const SIN_AGENDA: NombreSesion[] = ['client']
 const TIENDA: NombreSesion[] = TODOS.filter((s) => !SUPER.includes(s) && !SIN_AGENDA.includes(s))
 const AGENDA = { ruta: '/dashboard/calendar', marcadores: [...PANEL_ADMIN, 'page:Calendar'] }
@@ -285,9 +288,28 @@ describe('rutas del panel por rol', () => {
     if (caso.permitido) {
       await esperar(caso.destino ?? caso.ruta, caso.marcadores)
     } else {
-      const inicio = destinoDeInicio(caso.sesion)
-      await esperar(inicio.ruta, inicio.marcadores)
+      await esperar(INICIO_PANEL.ruta, INICIO_PANEL.marcadores)
     }
+  })
+})
+
+/**
+ * 2026-12-22 (revision de #381). Sintoma: recepcion entraba a
+ * /dashboard/settings sin sesion, se logueaba y terminaba en /dashboard en vez
+ * de la Agenda. Solo la navegacion que hace el login lleva la marca; la misma
+ * ruta con la sesion ya activa queda en /dashboard (bloque de arriba).
+ */
+describe('rutas del panel por rol al volver del login', () => {
+  const RECHAZOS = CASOS_PANEL.filter((caso) => !caso.permitido)
+
+  it.each(RECHAZOS)('$ruta con $sesion abre la entrada del rol', async (caso) => {
+    mockAuth = conSesion(caso.sesion)
+    window.history.pushState({ usr: AFTER_LOGIN_STATE, key: 'login', idx: 0 }, '', caso.ruta)
+    render(<App />)
+
+    const inicio = destinoDeInicio(caso.sesion)
+    await esperar(inicio.ruta, inicio.marcadores)
+    expect(window.history.state?.usr ?? null).toBeNull()
   })
 })
 

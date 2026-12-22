@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import LoginPage from './Login'
 import { cssValue } from '../../test/cssValue'
 import { colors2000s } from '../../theme/colors'
+import { arrivedFromLogin } from '../lib/returnPath'
 
 /**
  * 2026-09-28 (FF-36, D-20260928-06). Sintoma: al vencer la sesion el login
@@ -19,8 +20,12 @@ jest.mock('../hooks/useLogin', () => ({
 
 /** Sonda de ubicación: el destino se lee completo (ruta, query y hash). */
 const Ubicacion = () => {
-  const { pathname, search, hash } = useLocation()
-  return <p data-testid="ubicacion">{`${pathname}${search}${hash}`}</p>
+  const { pathname, search, hash, state } = useLocation()
+  return (
+    <p data-testid="ubicacion" data-despues-del-login={String(arrivedFromLogin(state))}>
+      {`${pathname}${search}${hash}`}
+    </p>
+  )
 }
 
 type Usuario = { role: string; is_global_admin?: boolean }
@@ -218,6 +223,18 @@ describe('LoginPage: destino después de autenticar', () => {
     entrarDesde('/dashboard/calendar', { role: 'super_admin', is_global_admin: true })
 
     expect(await destino()).toBe('/control-global')
+  })
+  // 2026-12-22 (revision de #381): la guarda solo manda a la entrada del rol
+  // una ruta de otro rol si la abrio el login; por eso la navegacion del login
+  // va marcada, con retorno valido o sin el.
+  it.each([
+    ['con retorno', '/dashboard/settings'],
+    ['sin retorno', undefined]
+  ])('la navegación %s lleva la marca del login', async (_caso, from) => {
+    entrarDesde(from, { role: 'receptionist' })
+
+    await destino()
+    expect(screen.getByTestId('ubicacion')).toHaveAttribute('data-despues-del-login', 'true')
   })
 })
 

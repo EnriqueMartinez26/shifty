@@ -245,7 +245,7 @@ test.describe('entrada a la Agenda', () => {
     await quedaEn(page, destino)
   })
 
-  test('una ruta de otro rol cae en la Agenda, al volver del login y con la sesión activa', async ({
+  test('una ruta de otro rol cae en la Agenda al volver del login y en el Dashboard con la sesión activa', async ({
     page
   }) => {
     await ir(page, '/control-global')
@@ -253,10 +253,11 @@ test.describe('entrada a la Agenda', () => {
 
     await quedaEn(page, AGENDA)
 
+    // Con la sesión ya activa la guarda conserva su destino de siempre.
     const sesion = esperarSesion(page)
     await ir(page, '/control-global')
     await sesion
-    await quedaEn(page, AGENDA)
+    await quedaEn(page, DASHBOARD)
   })
 
   test('superadministración global: / va a /control-global', async ({ page }) => {
@@ -280,13 +281,23 @@ test.describe('entrada a la Agenda', () => {
 
     await quedaEn(page, AGENDA)
     expect(rutas).not.toContain(DASHBOARD)
+  })
 
-    // Configuración es solo de administradores: la guarda la devuelve a la Agenda.
+  // Configuración es solo de administradores (revisión de #381, 2026-12-22).
+  test('recepción: /dashboard/settings vuelve del login a la Agenda y con sesión va al Dashboard', async ({
+    page
+  }) => {
+    const rutas = registrarNavegaciones(page)
+    await ir(page, '/dashboard/settings')
+    await iniciarSesion(page, receptionist)
+
+    await quedaEn(page, AGENDA)
+    expect(rutas, 'el retorno del login no pasa por el Dashboard').not.toContain(DASHBOARD)
+
     const sesion = esperarSesion(page)
     await ir(page, '/dashboard/settings')
     await sesion
-    await quedaEn(page, AGENDA)
-    expect(rutas).not.toContain(DASHBOARD)
+    await quedaEn(page, DASHBOARD)
   })
 
   test('el portal público y los legales no entran a la sesión', async ({ page }) => {
