@@ -69,13 +69,18 @@ const ProtectedRoute = ({
   children: React.ReactNode
   allowedRoles?: readonly string[]
 }) => {
-  const { token, isLoading, user, sessionUnavailable } = useAuth()
+  const { token, isLoading, user, sessionUnavailable, signedOut } = useAuth()
   const { pathname, search, hash, state } = useLocation()
 
   if (isLoading) return <LoadingScreen />
   if (!token && sessionUnavailable) return <SessionUnavailable />
-  // Se recuerda adonde iba, con query y hash: el login vuelve ahi si es segura (FF-36).
-  if (!token) return <Navigate to="/login" replace state={{ from: pathname + search + hash }} />
+  // Se recuerda adonde iba, con query y hash: el login vuelve ahi si es segura
+  // (FF-36). Salvo que alguien cerro la sesion: esa pagina era de quien salio y
+  // la proxima cuenta de esta pestana entra por la Agenda.
+  if (!token) {
+    const retorno = signedOut ? undefined : { from: pathname + search + hash }
+    return <Navigate to="/login" replace state={retorno} />
+  }
   // Una ruta de otro rol: si la abrio el login, va a la entrada del rol (la
   // Agenda), como el login sin un retorno valido; con la sesion ya activa,
   // al inicio del area, como siempre. Sin bucle: la Agenda, /dashboard y

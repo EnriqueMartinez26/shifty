@@ -59,6 +59,7 @@ const Sonda = () => {
       <output data-testid="nombre">
         {[auth.user?.first_name, auth.user?.last_name].filter(Boolean).join(' ')}
       </output>
+      <output data-testid="salida">{auth.signedOut ? 'salio' : 'no-salio'}</output>
       <button type="button" onClick={auth.logout}>
         salir
       </button>
@@ -172,6 +173,42 @@ describe('AuthProvider', () => {
 
     expect(estado()).toBe('anonimo')
     expect(clear).toHaveBeenCalledTimes(1)
+  })
+
+  // 2026-12-22 (revision de #381): cerrar sesion en /dashboard/reports y entrar
+  // con otra cuenta en la misma pestana la llevaba a la pagina del anterior.
+  // Una salida voluntaria (aca o en otra pestana) se distingue del vencimiento.
+  it.each([
+    ['el logout', () => fireEvent.click(screen.getByText('salir')), 'salio'],
+    [
+      'el logout en otra pestana',
+      () => act(() => void window.dispatchEvent(new Event(PEER_LOGOUT_EVENT))),
+      'salio'
+    ],
+    [
+      'la sesion vencida',
+      () => act(() => void window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT))),
+      'no-salio'
+    ]
+  ])('%s deja la marca de salida voluntaria en %s', async (_caso, terminar, esperado) => {
+    await montarConSesion()
+    expect(screen.getByTestId('salida')).toHaveTextContent('no-salio')
+
+    terminar()
+
+    expect(estado()).toBe('anonimo')
+    expect(screen.getByTestId('salida')).toHaveTextContent(esperado)
+  })
+
+  it('entrar despues de cerrar sesion borra la marca de salida', async () => {
+    await montarConSesion()
+    fireEvent.click(screen.getByText('salir'))
+    expect(screen.getByTestId('salida')).toHaveTextContent('salio')
+
+    fireEvent.click(screen.getByText('entrar-b'))
+
+    expect(estado()).toBe('usr-b')
+    expect(screen.getByTestId('salida')).toHaveTextContent('no-salio')
   })
 
   it('un login con otro usuario limpia el cache; con el mismo, no', async () => {
