@@ -192,23 +192,37 @@ describe('AuthProvider', () => {
     ]
   ])('%s deja la marca de salida voluntaria en %s', async (_caso, terminar, esperado) => {
     await montarConSesion()
-    expect(screen.getByTestId('salida')).toHaveTextContent('no-salio')
+    expect(screen.getByTestId('salida').textContent).toBe('no-salio')
 
     terminar()
 
     expect(estado()).toBe('anonimo')
-    expect(screen.getByTestId('salida')).toHaveTextContent(esperado)
+    expect(screen.getByTestId('salida').textContent).toBe(esperado)
+  })
+
+  // Un pedido en vuelo al cerrar sesion vuelve 401, el refresh falla (la
+  // cookie ya esta revocada) y avisa vencimiento: no es otra sesion que vencio.
+  it('un vencimiento despues del logout no borra la marca de salida', async () => {
+    await montarConSesion()
+    fireEvent.click(screen.getByText('salir'))
+
+    act(() => {
+      window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT))
+    })
+
+    expect(estado()).toBe('anonimo')
+    expect(screen.getByTestId('salida').textContent).toBe('salio')
   })
 
   it('entrar despues de cerrar sesion borra la marca de salida', async () => {
     await montarConSesion()
     fireEvent.click(screen.getByText('salir'))
-    expect(screen.getByTestId('salida')).toHaveTextContent('salio')
+    expect(screen.getByTestId('salida').textContent).toBe('salio')
 
     fireEvent.click(screen.getByText('entrar-b'))
 
     expect(estado()).toBe('usr-b')
-    expect(screen.getByTestId('salida')).toHaveTextContent('no-salio')
+    expect(screen.getByTestId('salida').textContent).toBe('no-salio')
   })
 
   it('un login con otro usuario limpia el cache; con el mismo, no', async () => {

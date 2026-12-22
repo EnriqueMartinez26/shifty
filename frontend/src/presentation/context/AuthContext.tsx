@@ -72,7 +72,9 @@ const sessionReducer = (state: SessionState, action: SessionAction): SessionStat
         token: null,
         status: action.status,
         reconnecting: false,
-        signedOut: action.signedOut
+        // Un 401 de un pedido en vuelo al cerrar sesion llega como vencimiento:
+        // sin sesion de por medio, la salida sigue siendo voluntaria.
+        signedOut: action.signedOut || (state.signedOut && state.token === null)
       }
     case 'status':
       return { ...state, status: action.status }
