@@ -32,6 +32,9 @@ const isTabletViewport = (): boolean =>
  * En el telefono (debajo de `md`) el mes es una lista de una columna con los
  * dias que tienen eventos, todos sus eventos y sin scroll por dia: la grilla
  * de siete columnas medía 900 px dentro de 343 (QA movil 2026-10-08).
+ *
+ * Desde `md` el mes junta celdas y separacion (`p-2`, `gap-2`): a 1280x900 la
+ * tarjeta medía 89 px y el cliente no entraba (review de #386, 2026-12-22).
  */
 export const AgendaRangeGrid: React.FC<AgendaRangeGridProps> = ({
   days,
@@ -79,7 +82,7 @@ export const AgendaRangeGrid: React.FC<AgendaRangeGridProps> = ({
         </p>
       )}
       <div
-        className={`grid ${compact ? 'grid-cols-1 md:grid-cols-7 md:min-w-[900px]' : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-4'} gap-4`}
+        className={`grid ${compact ? 'grid-cols-1 gap-4 md:grid-cols-7 md:gap-2 md:min-w-[900px]' : 'grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4'}`}
       >
         {days.map((day) => {
           const dayKey = format(day, 'yyyy-MM-dd')
@@ -96,7 +99,7 @@ export const AgendaRangeGrid: React.FC<AgendaRangeGridProps> = ({
             <div
               key={day.toISOString()}
               data-day={dayKey}
-              className={`${hideOnPhone ? 'hidden md:block' : ''} rounded-[6px] p-4 bg-white`}
+              className={`${hideOnPhone ? 'hidden md:block' : ''} rounded-[6px] bg-white ${compact ? 'p-4 md:p-2' : 'p-4'}`}
               style={cardStyle}
             >
               <div className="mb-3">

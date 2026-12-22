@@ -127,6 +127,13 @@ const arrow = (container: HTMLElement, direction: 'left' | 'right') => {
 const precedes = (a: HTMLElement, b: HTMLElement) =>
   Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
 
+/** Tarjeta (`article`) de un evento, por el nombre del cliente o el motivo. */
+const eventCard = (title: string) => {
+  const card = screen.getByText(title).closest('article')
+  if (!(card instanceof HTMLElement)) throw new Error(`No encontre la tarjeta de ${title}`)
+  return card
+}
+
 const firstByText = (text: string) => {
   const [first] = screen.getAllByText(text)
   if (!first) throw new Error(`No encontre ${text}`)
@@ -199,8 +206,14 @@ describe('CalendarContainer - vistas, orden y navegacion (F11c-08)', () => {
       chooseView('Lista')
 
       expect(precedes(screen.getByText('Alba Antes'), screen.getByText('Bruno Despues'))).toBe(true)
-      expect(screen.getByText('22:30 - 23:30 · Ana Gomez')).toBeInTheDocument()
-      expect(screen.getByText('10:00 - 11:00 · Ana Gomez')).toBeInTheDocument()
+      const alba = within(eventCard('Alba Antes'))
+      expect(alba.getByText('22:30')).toBeInTheDocument()
+      expect(alba.getByText('23:30')).toBeInTheDocument()
+      expect(alba.getByText('Ana Gomez')).toBeInTheDocument()
+      const bruno = within(eventCard('Bruno Despues'))
+      expect(bruno.getByText('10:00')).toBeInTheDocument()
+      expect(bruno.getByText('11:00')).toBeInTheDocument()
+      expect(bruno.getByText('Ana Gomez')).toBeInTheDocument()
     })
   })
 
@@ -226,7 +239,7 @@ describe('CalendarContainer - vistas, orden y navegacion (F11c-08)', () => {
     expect(onlyOnPhone('Cliente 6')).not.toBeNull()
     const showMore = cell.getByRole('button', { name: 'Mostrar 2 eventos más del 15/09' })
     expect(showMore).toHaveAttribute('aria-expanded', 'false')
-    expect(showMore).toHaveClass('min-h-11', 'min-w-11')
+    expect(showMore).toHaveClass('min-h-12', 'min-w-12')
     fireEvent.click(showMore)
     expect(showMore).toHaveAttribute('aria-expanded', 'true')
     expect(showMore).toHaveAttribute('aria-label', 'Mostrar menos eventos del 15/09')
@@ -589,12 +602,49 @@ describe('CalendarContainer - vista inicial y preferencia', () => {
     render(<CalendarContainer />)
 
     expect(screen.getByText('Alma Móvil')).toBeInTheDocument()
-    expect(screen.getByText('10:00 - 10:30 · Ana Gomez')).toBeInTheDocument()
+    const card = within(eventCard('Alma Móvil'))
+    expect(card.getByText('10:00')).toBeInTheDocument()
+    expect(card.getByText('10:30')).toBeInTheDocument()
+    expect(card.getByText('Ana Gomez')).toBeInTheDocument()
     expect(
       screen.queryByRole('region', {
         name: 'Agenda diaria por profesional, desplazable horizontalmente'
       })
     ).not.toBeInTheDocument()
+  })
+
+  // Review de #386 (2026-12-22): en el celular no hay hover y el estado solo
+  // vivia en el `title` del icono; un turno que debe la seña se veia igual que
+  // uno pendiente.
+  it('en un telefono cada tarjeta dice en texto si esta pendiente o pendiente de pago', () => {
+    jest.useFakeTimers({ now: new Date('2026-09-20T15:30:00.000Z') })
+    setPhone(true)
+    mockAppointments = [
+      appointmentOf(
+        'phone-pending',
+        'Pia Pendiente',
+        '2026-09-21T13:00:00.000Z',
+        '2026-09-21T13:30:00.000Z',
+        'pending'
+      ),
+      appointmentOf(
+        'phone-deposit',
+        'Sara Seña',
+        '2026-09-21T14:00:00.000Z',
+        '2026-09-21T14:30:00.000Z',
+        'pending_payment'
+      )
+    ]
+
+    render(<CalendarContainer />)
+    fireEvent.click(screen.getByRole('button', { name: 'Lista' }))
+
+    expect(within(eventCard('Pia Pendiente')).getByTestId('agenda-event-status')).toHaveTextContent(
+      /^Pendiente$/
+    )
+    expect(within(eventCard('Sara Seña')).getByTestId('agenda-event-status')).toHaveTextContent(
+      /^Pendiente de pago$/
+    )
   })
 
   it('en una pantalla grande arranca en Día', () => {

@@ -8,9 +8,15 @@ describe('statusStyle', () => {
   })
 
   it('keeps other known states distinct and does not map unknown states to confirmed', () => {
-    const backgrounds = ['pending_payment', 'completed', 'absent', 'expired'].map(
-      (status) => statusStyle(status).background
-    )
+    const backgrounds = [
+      'confirmed',
+      'pending',
+      'pending_payment',
+      'cancelled',
+      'completed',
+      'absent',
+      'expired'
+    ].map((status) => statusStyle(status).background)
     expect(new Set(backgrounds).size).toBe(backgrounds.length)
     expect(statusStyle('awaiting_review').background).not.toBe(statusStyle('confirmed').background)
   })
