@@ -245,10 +245,17 @@ test.describe('entrada a la Agenda', () => {
     await quedaEn(page, destino)
   })
 
-  test('una ruta de otro rol cae en la Agenda después del login', async ({ page }) => {
+  test('una ruta de otro rol cae en la Agenda, al volver del login y con la sesión activa', async ({
+    page
+  }) => {
     await ir(page, '/control-global')
     await iniciarSesion(page, storeAdmin)
 
+    await quedaEn(page, AGENDA)
+
+    const sesion = esperarSesion(page)
+    await ir(page, '/control-global')
+    await sesion
     await quedaEn(page, AGENDA)
   })
 
@@ -271,6 +278,13 @@ test.describe('entrada a la Agenda', () => {
     await ir(page, '/')
     await iniciarSesion(page, receptionist)
 
+    await quedaEn(page, AGENDA)
+    expect(rutas).not.toContain(DASHBOARD)
+
+    // Configuración es solo de administradores: la guarda la devuelve a la Agenda.
+    const sesion = esperarSesion(page)
+    await ir(page, '/dashboard/settings')
+    await sesion
     await quedaEn(page, AGENDA)
     expect(rutas).not.toContain(DASHBOARD)
   })

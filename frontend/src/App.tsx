@@ -9,7 +9,7 @@ import { LoadingScreen } from './presentation/components/molecules/LoadingScreen
 import { AnalyticsConsent } from './presentation/components/organisms/AnalyticsConsent'
 import { AuthShell } from './presentation/components/organisms/AuthShell'
 import { AuthProvider, useAuth } from './presentation/context/AuthContext'
-import { getDefaultAppRoute, getEntryRoute, hasAnyRole } from './presentation/context/roles'
+import { getEntryRoute, hasAnyRole } from './presentation/context/roles'
 import { PUBLIC_ROUTES, SESSION_ROUTES, type AppRoute } from './presentation/routes/appRoutes'
 import { buttonStyles2000s, colors2000s } from './theme/colors'
 
@@ -75,8 +75,11 @@ const ProtectedRoute = ({
   if (!token && sessionUnavailable) return <SessionUnavailable />
   // Se recuerda adonde iba, con query y hash: el login vuelve ahi si es segura (FF-36).
   if (!token) return <Navigate to="/login" replace state={{ from: pathname + search + hash }} />
+  // Una ruta de otro rol lleva a la entrada del rol, como el login sin un
+  // retorno valido. Sin bucle: la Agenda y /control-global solo piden la
+  // sesion y el rol que las elige, y el cliente sigue en /dashboard.
   if (allowedRoles && user && !hasAnyRole(user.role, allowedRoles, user.is_global_admin)) {
-    return <Navigate to={getDefaultAppRoute(user.role, user.is_global_admin)} replace />
+    return <Navigate to={getEntryRoute(user.role, user.is_global_admin)} replace />
   }
 
   return children

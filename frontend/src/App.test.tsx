@@ -199,16 +199,16 @@ const RUTAS_PANEL: RutaPanel[] = [
   { ruta: '/control-global', permitidos: SUPER, marcadores: PANEL_GLOBAL }
 ]
 
-// Quien no pasa la guarda de una ruta cae en su pantalla de inicio.
+// Pantalla de inicio del cliente, que no tiene Agenda.
 const INICIO_PANEL = { ruta: '/dashboard', marcadores: [...PANEL_ADMIN, 'page:Dashboard'] }
 
 const CASOS_PANEL = RUTAS_PANEL.flatMap((r) =>
   TODOS.map((sesion) => ({ ...r, sesion, permitido: r.permitidos.includes(sesion) }))
 )
 
-// 2026-12-21: la raiz abre la Agenda para los roles de tienda (antes
-// '/dashboard'); la superadministracion global sigue en /control-global y el
-// cliente, que no tiene Agenda, en /dashboard.
+// 2026-12-21: la raiz, y la guarda de una ruta de otro rol, abren la Agenda
+// para los roles de tienda (antes '/dashboard'); la superadministracion global
+// sigue en /control-global y el cliente, que no tiene Agenda, en /dashboard.
 const SIN_AGENDA: NombreSesion[] = ['client']
 const TIENDA: NombreSesion[] = TODOS.filter((s) => !SUPER.includes(s) && !SIN_AGENDA.includes(s))
 const AGENDA = { ruta: '/dashboard/calendar', marcadores: [...PANEL_ADMIN, 'page:Calendar'] }
@@ -285,7 +285,8 @@ describe('rutas del panel por rol', () => {
     if (caso.permitido) {
       await esperar(caso.destino ?? caso.ruta, caso.marcadores)
     } else {
-      await esperar(INICIO_PANEL.ruta, INICIO_PANEL.marcadores)
+      const inicio = destinoDeInicio(caso.sesion)
+      await esperar(inicio.ruta, inicio.marcadores)
     }
   })
 })
