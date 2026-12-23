@@ -280,8 +280,14 @@ const assertOrangeButtonsHaveWhiteContent = async (
   root: Locator = page.locator('body')
 ) => {
   const orangeButtons = root.locator('button')
-  const buttons = await orangeButtons.evaluateAll((elements) =>
-    elements.flatMap((element, index) => {
+  // Each orange button is tagged while it is listed: re-finding it later by
+  // position raced with panels that render more buttons above it (2026-12-22,
+  // "Guardar bloqueo" listed at nth(12) resolved to "Vacaciones" on hover).
+  const buttons = await orangeButtons.evaluateAll((elements) => {
+    for (const tagged of document.querySelectorAll('[data-e2e-orange-button]')) {
+      tagged.removeAttribute('data-e2e-orange-button')
+    }
+    return elements.flatMap((element, index) => {
       const button = element as HTMLButtonElement
       const style = globalThis.getComputedStyle(button)
       const rect = button.getBoundingClientRect()
@@ -294,13 +300,14 @@ const assertOrangeButtonsHaveWhiteContent = async (
       ) {
         return []
       }
+      button.dataset.e2eOrangeButton = String(index)
       return [{ index, label: button.innerText.trim() }]
     })
-  )
+  })
 
   expect(buttons.length).toBeGreaterThan(0)
   for (const { index, label } of buttons) {
-    const button = orangeButtons.nth(index)
+    const button = root.locator(`button[data-e2e-orange-button="${index}"]`)
     await button.hover()
     await expect(button, label).toHaveCSS('color', 'rgb(255, 255, 255)')
     const hoverIconStrokes = await button
