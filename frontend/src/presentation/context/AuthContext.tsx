@@ -33,6 +33,11 @@ interface AuthContextType {
   isReconnecting: boolean
   /** No se pudo validar la sesion por una falla transitoria: no es un logout. */
   sessionUnavailable: boolean
+  /**
+   * La sesion termino porque alguien la cerro (aca o en otra pestana), no
+   * porque vencio: el login que sigue no vuelve a la pagina de quien salio.
+   */
+  signedOut: boolean
   retrySession: () => void
 }
 
@@ -43,11 +48,12 @@ interface SessionState {
   token: string | null
   status: SessionStatus
   reconnecting: boolean
+  signedOut: boolean
 }
 
 type SessionAction =
   | { type: 'signed-in'; user: User; token: string | null }
-  | { type: 'reset'; status: SessionStatus }
+  | { type: 'reset'; status: SessionStatus; signedOut: boolean }
   | { type: 'status'; status: SessionStatus }
   | { type: 'reconnecting'; value: boolean }
 
@@ -59,9 +65,17 @@ const SAVED_USER_KEY = 'shifty_user'
 const sessionReducer = (state: SessionState, action: SessionAction): SessionState => {
   switch (action.type) {
     case 'signed-in':
-      return { ...state, user: action.user, token: action.token, status: 'ready' }
+      return { ...state, user: action.user, token: action.token, status: 'ready', signedOut: false }
     case 'reset':
-      return { user: null, token: null, status: action.status, reconnecting: false }
+      return {
+        user: null,
+        token: null,
+        status: action.status,
+        reconnecting: false,
+        // Un 401 de un pedido en vuelo al cerrar sesion llega como vencimiento:
+        // sin sesion de por medio, la salida sigue siendo voluntaria.
+        signedOut: action.signedOut || (state.signedOut && state.token === null)
+      }
     case 'status':
       return { ...state, status: action.status }
     case 'reconnecting':
@@ -88,7 +102,8 @@ const initialState = (): SessionState => ({
   user: readSavedUser(),
   token: null,
   status: 'loading',
-  reconnecting: false
+  reconnecting: false,
+  signedOut: false
 })
 
 /**
@@ -133,9 +148,10 @@ const clearCache = (queryClient: QueryClient) => {
 const resetSession = (
   dispatch: React.Dispatch<SessionAction>,
   queryClient: QueryClient,
-  status: SessionStatus = 'ready'
+  status: SessionStatus = 'ready',
+  signedOut = false
 ) => {
-  dispatch({ type: 'reset', status })
+  dispatch({ type: 'reset', status, signedOut })
   saveUser(null)
   clearCache(queryClient)
 }
@@ -192,6 +208,7 @@ const useSessionEvents = (
     // La sesion murio (refresh 401/403, aca o en otra pestana): se limpia el
     // perfil y el cache para que los route guards manden a login.
     const handleEnded = () => resetSession(dispatch, queryClient)
+    const handlePeerLogout = () => resetSession(dispatch, queryClient, 'ready', true)
     const handlePeerSession = (event: Event) => {
       const publicId = event instanceof CustomEvent ? (event.detail as unknown) : null
       if (typeof publicId !== 'string' || publicId === currentUserId.current) return
@@ -206,12 +223,12 @@ const useSessionEvents = (
       dispatch({ type: 'reconnecting', value })
     }
     window.addEventListener(SESSION_EXPIRED_EVENT, handleEnded)
-    window.addEventListener(PEER_LOGOUT_EVENT, handleEnded)
+    window.addEventListener(PEER_LOGOUT_EVENT, handlePeerLogout)
     window.addEventListener(PEER_SESSION_EVENT, handlePeerSession)
     window.addEventListener(SESSION_RECONNECTING_EVENT, handleReconnecting)
     return () => {
       window.removeEventListener(SESSION_EXPIRED_EVENT, handleEnded)
-      window.removeEventListener(PEER_LOGOUT_EVENT, handleEnded)
+      window.removeEventListener(PEER_LOGOUT_EVENT, handlePeerLogout)
       window.removeEventListener(PEER_SESSION_EVENT, handlePeerSession)
       window.removeEventListener(SESSION_RECONNECTING_EVENT, handleReconnecting)
     }
@@ -261,7 +278,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     })
     setAuthToken(null)
     broadcastLogout()
-    resetSession(dispatch, queryClient)
+    resetSession(dispatch, queryClient, 'ready', true)
   }
 
   const retrySession = () => {
@@ -277,6 +294,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     isLoading: state.status === 'loading',
     isReconnecting: state.reconnecting,
     sessionUnavailable: state.status === 'unavailable',
+    signedOut: state.signedOut,
     retrySession
   }
 

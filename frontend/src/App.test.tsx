@@ -19,6 +19,7 @@ type EstadoAuth = Sesion & {
   isLoading: boolean
   isReconnecting: boolean
   sessionUnavailable: boolean
+  signedOut: boolean
   retrySession: () => void
 }
 
@@ -251,6 +252,7 @@ const sinSesion = (): EstadoAuth => ({
   isLoading: false,
   isReconnecting: false,
   sessionUnavailable: false,
+  signedOut: false,
   retrySession: jest.fn()
 })
 
@@ -527,6 +529,21 @@ describe('entrada a la Agenda', () => {
     await esperar('/login', ['auth', 'page:Login'])
     expect(window.history.state?.usr ?? null).toBeNull()
     expect(mockMontajes.mock.calls).toEqual([['Login']])
+  })
+
+  // 2026-12-22 (revision de #381): el `from` de quien cerro sesion llevaba a la
+  // proxima cuenta de la misma pestana a su pagina en vez de a la Agenda.
+  it('cerrar sesion en una ruta del panel manda a /login sin destino', async () => {
+    mockAuth = conSesion('store_admin')
+    window.history.pushState({}, '', '/dashboard/reports?rango=semana#top')
+    const { rerender } = render(<App />)
+    await esperar('/dashboard/reports', [...PANEL_ADMIN, 'page:Reports'])
+
+    mockAuth = { ...sinSesion(), signedOut: true }
+    rerender(<App />)
+
+    await esperar('/login', ['auth', 'page:Login'])
+    expect(window.history.state?.usr ?? null).toBeNull()
   })
 
   it('un enlace profundo sin sesion recuerda la ruta con query y hash', async () => {
