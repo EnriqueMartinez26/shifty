@@ -4,7 +4,7 @@ import { formatArgentinaDayMonth, formatArgentinaTime } from '@shared/utils/arge
 
 import { buttonStyles2000s, colors2000s } from '../../../../theme/colors'
 import { toInstantIso, type UnifiedCalendarEvent } from '../../../lib/calendarEvents'
-import { cardStyle, panelStyle } from '../../../lib/calendarStyles'
+import { agendaOrangeSelectionStyle, cardStyle, panelStyle } from '../../../lib/calendarStyles'
 
 /** Bloqueo a editar, con la forma que espera el formulario de bloqueos. */
 interface AbsencesTimelineBlock {
@@ -104,7 +104,7 @@ export const AbsencesTimeline: React.FC<AbsencesTimelineProps> = ({
                 }
                 disabled={readOnlyReason !== null}
                 title={readOnlyReason ?? undefined}
-                className="min-h-11 px-3 py-2 text-[10px] font-black uppercase tracking-widest disabled:opacity-50"
+                className="min-h-12 px-3 py-2 text-[10px] font-black uppercase tracking-widest disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
                 style={buttonStyles2000s.default}
               >
                 Editar
@@ -114,8 +114,8 @@ export const AbsencesTimeline: React.FC<AbsencesTimelineProps> = ({
                 onClick={() => onDeactivate(event.id)}
                 disabled={readOnlyReason !== null}
                 title={readOnlyReason ?? undefined}
-                className="min-h-11 px-3 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest disabled:opacity-50"
-                style={buttonStyles2000s.selected}
+                className="min-h-12 px-3 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
+                style={agendaOrangeSelectionStyle}
               >
                 Desactivar
               </button>

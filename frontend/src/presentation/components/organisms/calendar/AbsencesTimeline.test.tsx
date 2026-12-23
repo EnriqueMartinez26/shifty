@@ -60,8 +60,8 @@ describe('AbsencesTimeline', () => {
         onDeactivate={onDeactivate}
       />
     )
-    expect(screen.getByRole('button', { name: 'Editar' })).toHaveClass('min-h-11')
-    expect(screen.getByRole('button', { name: 'Desactivar' })).toHaveClass('min-h-11')
+    expect(screen.getByRole('button', { name: 'Editar' })).toHaveClass('min-h-12')
+    expect(screen.getByRole('button', { name: 'Desactivar' })).toHaveClass('min-h-12')
     fireEvent.click(screen.getByRole('button', { name: 'Editar' }))
     fireEvent.click(screen.getByRole('button', { name: 'Desactivar' }))
 

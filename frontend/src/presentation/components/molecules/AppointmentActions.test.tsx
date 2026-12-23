@@ -159,9 +159,9 @@ describe('AppointmentActions', () => {
     expect(container.innerHTML).toBe('')
   })
 
-  // QA movil 2026-10-08: los botones median 30x22 (compactos) o 24 de alto.
+  // QA movil: los botones compactos y normales cumplen el objetivo de 48x48.
   it.each([false, true])(
-    'cada accion conserva un blanco tactil de 44x44 (compacto: %s)',
+    'cada accion conserva un blanco tactil de 48x48 (compacto: %s)',
     (compact) => {
       render(
         <AppointmentActions
@@ -176,9 +176,9 @@ describe('AppointmentActions', () => {
         />
       )
       for (const button of screen.getAllByRole('button')) {
-        expect(button).toHaveClass('min-h-11', 'min-w-11')
+        expect(button).toHaveClass('min-h-12', 'min-w-12')
         if (compact) {
-          expect(button).toHaveClass('md:min-h-11', 'md:min-w-11')
+          expect(button).toHaveClass('md:min-h-12', 'md:min-w-12')
         }
       }
     }
