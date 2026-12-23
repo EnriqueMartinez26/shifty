@@ -121,4 +121,28 @@ describe('useConfirm + ConfirmDialog', () => {
       await expect(answer).resolves.toBe(true)
     })
   })
+
+  // #387: solo la Agenda apila la confirmacion sobre su detalle; Clientes,
+  // Servicios, Equipo, Cobros, Caja y SuperAdmin conservan la capa z-50.
+  it('usa la capa comun por defecto y sube sobre otros dialogos solo si se pide', () => {
+    const { unmount } = render(<Host />)
+    expect(openDialog().dialog.className).toContain('z-50')
+    unmount()
+
+    const HostApilado = () => {
+      const { confirm, confirmDialog } = useConfirm({ stackAboveDialogs: true })
+      return (
+        <>
+          <button type="button" onClick={() => void confirm('¿Eliminar este usuario?')}>
+            Eliminar
+          </button>
+          {confirmDialog}
+        </>
+      )
+    }
+    render(<HostApilado />)
+    const { dialog } = openDialog()
+    expect(dialog.className).toContain('z-[110]')
+    expect(dialog.className).not.toContain('z-50')
+  })
 })

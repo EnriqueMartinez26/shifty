@@ -152,3 +152,24 @@ describe('AgendaToolbar: selected orange controls', () => {
     }
   })
 })
+
+describe('AgendaToolbar: Mañana elegido', () => {
+  it('marca Mañana como presionado, con el mismo naranja que Hoy', () => {
+    render(
+      <AgendaToolbar
+        view="daily"
+        selectedDate={new Date(2026, 8, 16, 12)}
+        todayKey="2026-09-15"
+        onPrev={jest.fn()}
+        onNext={jest.fn()}
+        onViewChange={jest.fn()}
+        onNewAppointment={jest.fn()}
+      />
+    )
+
+    const tomorrow = screen.getByRole('button', { name: 'Mañana' })
+    expect(tomorrow).toHaveAttribute('aria-pressed', 'true')
+    expect(tomorrow.style.background).toContain('#BC4B09')
+    expect(screen.getByRole('button', { name: 'Hoy' })).toHaveAttribute('aria-pressed', 'false')
+  })
+})

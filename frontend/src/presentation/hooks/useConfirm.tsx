@@ -16,7 +16,7 @@ interface PendingConfirm extends ConfirmLabels {
  * `await confirm(pregunta)` como window.confirm, pero con un dialogo propio.
  * Estado local, sin provider: la pantalla que lo usa renderiza `confirmDialog`.
  */
-export const useConfirm = () => {
+export const useConfirm = ({ stackAboveDialogs = false }: { stackAboveDialogs?: boolean } = {}) => {
   const [pending, setPending] = useState<PendingConfirm | null>(null)
 
   const confirm = (message: string, labels: ConfirmLabels = {}) =>
@@ -34,6 +34,7 @@ export const useConfirm = () => {
       message={pending.message}
       confirmLabel={pending.confirmLabel}
       cancelLabel={pending.cancelLabel}
+      stackAboveDialogs={stackAboveDialogs}
       onConfirm={() => settle(true)}
       onCancel={() => settle(false)}
     />
