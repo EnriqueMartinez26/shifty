@@ -11,9 +11,9 @@ import { getErrorMessage } from '@shared/errors/getErrorMessage'
 import { buttonStyles2000s, colors2000s } from '../../theme/colors'
 import { Icon2000s } from '../components/legacy/Icon2000s'
 import { AuthShell } from '../components/organisms/AuthShell'
-import { getDefaultAppRoute } from '../context/roles'
+import { getEntryRoute } from '../context/roles'
 import { useLogin } from '../hooks/useLogin'
-import { safeReturnPath } from '../lib/returnPath'
+import { afterLoginState, safeReturnPath } from '../lib/returnPath'
 import { create2000sInputStyle } from '../lib/surfaceStyles'
 
 const inputStyle = create2000sInputStyle()
@@ -46,11 +46,15 @@ const LoginPage: React.FC = () => {
         password
       })
       // Vuelve adonde estaba solo si es interna y el rol la puede abrir;
-      // si no, a la ruta por defecto del rol (D-20260928-06).
+      // si no, a la entrada del rol (D-20260928-06). Que la entrada del
+      // personal de la tienda sea la Agenda viene del rediseño de Agenda
+      // (2026-12-21), no de esa decisión.
       const target =
         safeReturnPath(readFrom(location.state), currentUser.role, currentUser.is_global_admin) ??
-        getDefaultAppRoute(currentUser.role, currentUser.is_global_admin)
-      void navigate(target, { replace: true })
+        getEntryRoute(currentUser.role, currentUser.is_global_admin)
+      // La marca deja que la guarda mande una ruta de otro rol a la entrada
+      // del rol en vez de al inicio del area (revision de #381, 2026-12-22).
+      void navigate(target, { replace: true, state: afterLoginState(currentUser.public_id) })
     } catch (error: unknown) {
       setError(getErrorMessage(error, 'Error al iniciar sesión'))
     }

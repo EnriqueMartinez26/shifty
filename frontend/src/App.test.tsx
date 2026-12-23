@@ -1,9 +1,10 @@
-import type { ReactElement, ReactNode } from 'react'
+import { useEffect, type ReactElement, type ReactNode } from 'react'
 
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { Outlet } from 'react-router'
 
 import App from './App'
+import { afterLoginState } from './presentation/lib/returnPath'
 
 /**
  * Caracterizacion de la tabla de rutas (F12-06): ruta x rol -> que pagina
@@ -18,13 +19,24 @@ type EstadoAuth = Sesion & {
   isLoading: boolean
   isReconnecting: boolean
   sessionUnavailable: boolean
+  signedOut: boolean
   retrySession: () => void
 }
 
 let mockAuth: EstadoAuth
 
+// Cada pagina avisa cuando se monta: un montaje fugaz (la pagina se monta y
+// enseguida se redirige) no deja marcador, pero si queda aca.
+const mockMontajes = jest.fn<void, [string]>()
+
 function mockPage(nombre: string) {
-  return { __esModule: true, default: () => <span data-testid="marker">{`page:${nombre}`}</span> }
+  const Pagina = () => {
+    useEffect(() => {
+      mockMontajes(nombre)
+    }, [])
+    return <span data-testid="marker">{`page:${nombre}`}</span>
+  }
+  return { __esModule: true, default: Pagina }
 }
 
 function mockLayout(nombre: string) {
@@ -97,15 +109,19 @@ jest.mock('./presentation/pages/NotFound', () => mockPage('NotFound'))
 jest.mock('./presentation/pages/Unsubscribe', () => mockPage('Unsubscribe'))
 
 const SESIONES = {
-  super_admin: { role: 'super_admin', is_global_admin: true },
+  super_admin: { public_id: 'usr-super_admin', role: 'super_admin', is_global_admin: true },
   // Un admin de tienda con la llave global cuenta como super admin.
-  admin_con_llave_global: { role: 'store_admin', is_global_admin: true },
-  store_admin: { role: 'store_admin', is_global_admin: false },
-  professional: { role: 'professional', is_global_admin: false },
-  receptionist: { role: 'receptionist', is_global_admin: false },
-  client: { role: 'client', is_global_admin: false },
-  admin_legacy: { role: 'admin', is_global_admin: false },
-  staff_legacy: { role: 'staff', is_global_admin: false }
+  admin_con_llave_global: {
+    public_id: 'usr-admin_con_llave_global',
+    role: 'store_admin',
+    is_global_admin: true
+  },
+  store_admin: { public_id: 'usr-store_admin', role: 'store_admin', is_global_admin: false },
+  professional: { public_id: 'usr-professional', role: 'professional', is_global_admin: false },
+  receptionist: { public_id: 'usr-receptionist', role: 'receptionist', is_global_admin: false },
+  client: { public_id: 'usr-client', role: 'client', is_global_admin: false },
+  admin_legacy: { public_id: 'usr-admin_legacy', role: 'admin', is_global_admin: false },
+  staff_legacy: { public_id: 'usr-staff_legacy', role: 'staff', is_global_admin: false }
 } as const
 
 type NombreSesion = keyof typeof SESIONES
@@ -189,17 +205,29 @@ const RUTAS_PANEL: RutaPanel[] = [
   { ruta: '/control-global', permitidos: SUPER, marcadores: PANEL_GLOBAL }
 ]
 
-// Quien no pasa la guarda de una ruta cae en su pantalla de inicio.
+// Pantalla de inicio del cliente, que no tiene Agenda.
 const INICIO_PANEL = { ruta: '/dashboard', marcadores: [...PANEL_ADMIN, 'page:Dashboard'] }
 
 const CASOS_PANEL = RUTAS_PANEL.flatMap((r) =>
   TODOS.map((sesion) => ({ ...r, sesion, permitido: r.permitidos.includes(sesion) }))
 )
 
-const CASOS_INICIO = TODOS.map((sesion) => ({
-  sesion,
-  destino: SUPER.includes(sesion) ? '/control-global' : '/dashboard'
-}))
+// 2026-12-21: la raiz, y la ruta de otro rol a la que vuelve el login, abren
+// la Agenda para los roles de tienda (antes '/dashboard'); la
+// superadministracion global sigue en /control-global y el cliente, que no
+// tiene Agenda, en /dashboard. Con la sesion ya activa, la ruta de otro rol
+// sigue llevando a /dashboard (revision de #381, 2026-12-22).
+const SIN_AGENDA: NombreSesion[] = ['client']
+const TIENDA: NombreSesion[] = TODOS.filter((s) => !SUPER.includes(s) && !SIN_AGENDA.includes(s))
+const AGENDA = { ruta: '/dashboard/calendar', marcadores: [...PANEL_ADMIN, 'page:Calendar'] }
+
+const destinoDeInicio = (sesion: NombreSesion) => {
+  if (SUPER.includes(sesion)) return { ruta: '/control-global', marcadores: PANEL_GLOBAL }
+  if (SIN_AGENDA.includes(sesion)) return INICIO_PANEL
+  return AGENDA
+}
+
+const CASOS_INICIO = TODOS.map((sesion) => ({ sesion, destino: destinoDeInicio(sesion).ruta }))
 
 const RUTAS_DE_LA_SESION = [
   { ruta: '/login', marcadores: ['auth', 'page:Login'] },
@@ -224,6 +252,7 @@ const sinSesion = (): EstadoAuth => ({
   isLoading: false,
   isReconnecting: false,
   sessionUnavailable: false,
+  signedOut: false,
   retrySession: jest.fn()
 })
 
@@ -249,6 +278,7 @@ const esperar = async (pathname: string, esperados: string[]) => {
 
 beforeEach(() => {
   mockAuth = sinSesion()
+  mockMontajes.mockClear()
 })
 
 afterEach(() => {
@@ -267,6 +297,45 @@ describe('rutas del panel por rol', () => {
       await esperar(INICIO_PANEL.ruta, INICIO_PANEL.marcadores)
     }
   })
+})
+
+/**
+ * 2026-12-22 (revision de #381). Sintoma: recepcion entraba a
+ * /dashboard/settings sin sesion, se logueaba y terminaba en /dashboard en vez
+ * de la Agenda. Solo la navegacion que hace el login lleva la marca; la misma
+ * ruta con la sesion ya activa queda en /dashboard (bloque de arriba).
+ */
+describe('rutas del panel por rol al volver del login', () => {
+  const RECHAZOS = CASOS_PANEL.filter((caso) => !caso.permitido)
+
+  it.each(RECHAZOS)('$ruta con $sesion abre la entrada del rol', async (caso) => {
+    mockAuth = conSesion(caso.sesion)
+    const marca = afterLoginState(SESIONES[caso.sesion].public_id)
+    window.history.pushState({ usr: marca, key: 'login', idx: 0 }, '', caso.ruta)
+    render(<App />)
+
+    const inicio = destinoDeInicio(caso.sesion)
+    await esperar(inicio.ruta, inicio.marcadores)
+    expect(window.history.state?.usr ?? null).toBeNull()
+  })
+
+  // Hallazgo de la revision independiente (2026-12-22): la marca queda en el
+  // historial; si otra persona inicia sesion en la misma pestaña y vuelve
+  // atras a esa entrada, la marca ajena no cambia su destino.
+  it.each(RECHAZOS)(
+    '$ruta con $sesion y la marca de otro usuario va al inicio del area',
+    async (caso) => {
+      mockAuth = conSesion(caso.sesion)
+      window.history.pushState(
+        { usr: afterLoginState('usr-otra-persona'), key: 'atras', idx: 0 },
+        '',
+        caso.ruta
+      )
+      render(<App />)
+
+      await esperar(INICIO_PANEL.ruta, INICIO_PANEL.marcadores)
+    }
+  )
 })
 
 describe('rutas del panel sin sesion', () => {
@@ -329,14 +398,12 @@ describe('raiz y comodin', () => {
     expect(window.history.state?.usr ?? null).toBeNull()
   })
 
-  it.each(CASOS_INICIO)('con sesion / y $sesion va a $destino', async ({ sesion, destino }) => {
+  it.each(CASOS_INICIO)('con sesion / y $sesion va a $destino', async ({ sesion }) => {
     mockAuth = conSesion(sesion)
     abrir('/')
 
-    await esperar(
-      destino,
-      destino === '/control-global' ? PANEL_GLOBAL : [...PANEL_ADMIN, 'page:Dashboard']
-    )
+    const destino = destinoDeInicio(sesion)
+    await esperar(destino.ruta, destino.marcadores)
   })
 
   it('con token y sin usuario cargado va al panel', async () => {
@@ -394,5 +461,95 @@ describe('banner de reconexion', () => {
 
     await esperar('/booking/mi-tienda', [BOUNDARY_BOOKING, 'page:PublicBooking'])
     expect(screen.queryByText('Reconectando...')).not.toBeInTheDocument()
+  })
+})
+
+/**
+ * 2026-12-21. Entrar por / con sesion de tienda termina en la Agenda por el
+ * router y con replace: sin montar el Dashboard en el camino, sin una entrada
+ * de historial de mas y esperando a que la sesion se hidrate. Se mira la ruta
+ * y que pagina se monta, no el contenido de la Agenda.
+ */
+describe('entrada a la Agenda', () => {
+  it.each(TIENDA)('/ con %s no monta el Dashboard ni agrega historial', async (sesion) => {
+    mockAuth = conSesion(sesion)
+    window.history.pushState({}, '', '/')
+    const entradas = window.history.length
+    render(<App />)
+
+    await esperar(AGENDA.ruta, AGENDA.marcadores)
+    expect(mockMontajes).toHaveBeenCalledWith('Calendar')
+    expect(mockMontajes).not.toHaveBeenCalledWith('Dashboard')
+    expect(window.history.length).toBe(entradas)
+  })
+
+  it.each(TODOS)('/dashboard explicito con %s abre el Dashboard, no la Agenda', async (sesion) => {
+    mockAuth = conSesion(sesion)
+    abrir('/dashboard')
+
+    await esperar(INICIO_PANEL.ruta, INICIO_PANEL.marcadores)
+    expect(mockMontajes).not.toHaveBeenCalledWith('Calendar')
+  })
+
+  it.each(TIENDA)('/dashboard/calendar directo con %s queda en la Agenda', async (sesion) => {
+    mockAuth = conSesion(sesion)
+    abrir('/dashboard/calendar?dia=2026-12-21#turno')
+
+    await esperar(AGENDA.ruta, AGENDA.marcadores)
+    expect(window.location.search).toBe('?dia=2026-12-21')
+    expect(window.location.hash).toBe('#turno')
+    expect(mockMontajes).not.toHaveBeenCalledWith('Dashboard')
+  })
+
+  it('con la sesion hidratandose lentamente espera en / y despues abre la Agenda', async () => {
+    mockAuth = { ...sinSesion(), isLoading: true }
+    window.history.pushState({}, '', '/')
+    const { rerender } = render(<App />)
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Cargando...')
+    expect(marcadores()).toEqual(['auth'])
+    expect(window.location.pathname).toBe('/')
+
+    mockAuth = conSesion('store_admin')
+    rerender(<App />)
+
+    await esperar(AGENDA.ruta, AGENDA.marcadores)
+    expect(mockMontajes).not.toHaveBeenCalledWith('Dashboard')
+  })
+
+  it('con la sesion vencida / va al login sin destino y sin montar paginas del panel', async () => {
+    mockAuth = { ...sinSesion(), isLoading: true }
+    window.history.pushState({}, '', '/')
+    const { rerender } = render(<App />)
+    expect(await screen.findByRole('status')).toHaveTextContent('Cargando...')
+
+    mockAuth = sinSesion()
+    rerender(<App />)
+
+    await esperar('/login', ['auth', 'page:Login'])
+    expect(window.history.state?.usr ?? null).toBeNull()
+    expect(mockMontajes.mock.calls).toEqual([['Login']])
+  })
+
+  // 2026-12-22 (revision de #381): el `from` de quien cerro sesion llevaba a la
+  // proxima cuenta de la misma pestana a su pagina en vez de a la Agenda.
+  it('cerrar sesion en una ruta del panel manda a /login sin destino', async () => {
+    mockAuth = conSesion('store_admin')
+    window.history.pushState({}, '', '/dashboard/reports?rango=semana#top')
+    const { rerender } = render(<App />)
+    await esperar('/dashboard/reports', [...PANEL_ADMIN, 'page:Reports'])
+
+    mockAuth = { ...sinSesion(), signedOut: true }
+    rerender(<App />)
+
+    await esperar('/login', ['auth', 'page:Login'])
+    expect(window.history.state?.usr ?? null).toBeNull()
+  })
+
+  it('un enlace profundo sin sesion recuerda la ruta con query y hash', async () => {
+    abrir('/dashboard/reports?rango=semana#top')
+
+    await esperar('/login', ['auth', 'page:Login'])
+    expect(window.history.state?.usr).toEqual({ from: '/dashboard/reports?rango=semana#top' })
   })
 })

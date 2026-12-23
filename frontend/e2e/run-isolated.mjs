@@ -36,6 +36,8 @@ const superadminEmail = `e2e-${runId.replaceAll('-', '')}@example.com`
 const superadminPassword = `Qa${randomHex(16)}7x`
 const storeAdminEmail = `store-${runId.replaceAll('-', '')}@example.com`
 const storeAdminPassword = `Qa${randomHex(16)}8y`
+const receptionistEmail = `recepcion-${runId.replaceAll('-', '')}@example.com`
+const receptionistPassword = `Qa${randomHex(16)}9z`
 const slug = `qa-e2e-${runId}`
 const postgresUser = `shifty_${randomHex(4)}`
 
@@ -245,6 +247,22 @@ async function prepareFixture() {
     }
   })
   const staffId = assertUlid(staff.public_id, 'el profesional')
+  // Recepción: rol de tienda sin administración, para probar la entrada a la
+  // Agenda con un rol distinto del dueño.
+  const receptionist = await api('/users/', {
+    method: 'POST',
+    token,
+    body: {
+      email: receptionistEmail,
+      password: receptionistPassword,
+      first_name: 'Recepcion',
+      last_name: 'QA',
+      role: 'receptionist'
+    }
+  })
+  if (receptionist.email !== receptionistEmail || receptionist.role !== 'receptionist') {
+    throw new Error('La API aislada no devolvió la cuenta de recepción pedida')
+  }
   for (let day = 0; day <= 6; day += 1) {
     await api(`/staff/${staffId}/schedules`, {
       method: 'POST',
@@ -258,7 +276,14 @@ async function prepareFixture() {
     runId,
     storeSlug: slug,
     staffId,
-    services
+    services,
+    // Credenciales sintéticas de esta corrida (stack descartable): solo
+    // viajan por el entorno del proceso hijo y nunca se imprimen.
+    accounts: {
+      superadmin: { email: superadminEmail, password: superadminPassword },
+      storeAdmin: { email: storeAdminEmail, password: storeAdminPassword },
+      receptionist: { email: receptionistEmail, password: receptionistPassword }
+    }
   })
 }
 
