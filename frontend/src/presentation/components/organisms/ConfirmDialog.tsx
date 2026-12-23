@@ -30,6 +30,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   stackAboveDialogs = false
 }) => {
   const titleId = useId()
+  const dialogRef = useRef<HTMLDivElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
   const confirmRef = useRef<HTMLButtonElement>(null)
 
@@ -41,6 +42,24 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       if (previous instanceof HTMLElement) previous.focus()
     }
   }, [])
+
+  // Solo la confirmacion apilada captura teclas si el foco se perdio fuera
+  // de ella (por ejemplo al pulsar sobre texto). El detalle inferior no
+  // puede recibir Escape ni Tab mientras la confirmacion siga abierta.
+  useEffect(() => {
+    if (!stackAboveDialogs) return
+    const recoverKeyboard = (event: KeyboardEvent) => {
+      const dialog = dialogRef.current
+      if (!dialog || (event.target instanceof Node && dialog.contains(event.target))) return
+      if (event.key !== 'Escape' && event.key !== 'Tab') return
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.key === 'Escape') onCancel()
+      else (event.shiftKey ? confirmRef : cancelRef).current?.focus()
+    }
+    document.addEventListener('keydown', recoverKeyboard, true)
+    return () => document.removeEventListener('keydown', recoverKeyboard, true)
+  }, [stackAboveDialogs, onCancel])
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === 'Escape') {
@@ -57,6 +76,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
 
   return (
     <div
+      ref={dialogRef}
       role="alertdialog"
       aria-modal="true"
       aria-labelledby={titleId}
