@@ -1,5 +1,7 @@
 import { expect, test, type Page, type Response } from '@playwright/test'
 
+import { reservarCupoAuth, TIMEOUT_CON_CUPO_AUTH_MS } from './support/authBudget'
+
 /**
  * 2026-12-21. Entrada a la app: `/` con sesión de tienda termina en la Agenda
  * (`/dashboard/calendar`) por el router y con replace; sin sesión pasa por el
@@ -66,57 +68,6 @@ const DASHBOARD = '/dashboard'
 const absoluta = (ruta: string) => new URL(ruta, baseUrl).href
 const rutaDe = (url: string) => new URL(url).pathname
 
-/**
- * Cupo del rate limit de /auth/ (RATE_LIMIT_AUTH_PER_MINUTE = 12 por IP,
- * docker-compose.yml; cubetas fijas de 60 s alineadas a UTC en el servidor,
- * core/rate_limit.py). Cada carga de una página con sesión hace un
- * POST /auth/refresh y cada login un POST /auth/login, todos desde la misma IP
- * de loopback. Antes de cada carga o login se reserva una llamada en la cubeta
- * del servidor; si no entra, se espera la siguiente. Con `workers: 1`
- * (playwright.config.ts) nadie más gasta ese cupo mientras corre este archivo.
- */
-const LIMITE_AUTH = 12
-const CUPO_UTIL = LIMITE_AUTH - 1
-const MINUTO_MS = 60_000
-// Una acción que arranca más tarde puede caer en la cubeta siguiente.
-const ULTIMO_INICIO_SEGURO_MS = 45_000
-const MARGEN_CUBETA_MS = 1_500
-
-let desfaseServidorMs: number | undefined
-// Al arrancar no se sabe cuánto gastaron el fixture o el proyecto anterior:
-// se da la cubeta vigente por llena.
-let cubeta: { numero: number; usados: number } | undefined
-
-const horaDelServidor = async (page: Page): Promise<number> => {
-  if (desfaseServidorMs === undefined) {
-    const antes = Date.now()
-    const respuesta = await page.request.get(`${apiUrl}/ops/health/ready`)
-    const despues = Date.now()
-    const fecha = respuesta.headers()['date']
-    const servidor = fecha ? Date.parse(fecha) : Number.NaN
-    if (!Number.isFinite(servidor)) {
-      throw new Error('El stack aislado no informó su hora (cabecera Date)')
-    }
-    // `Date` trunca al segundo: el punto medio de ese segundo.
-    desfaseServidorMs = servidor + 500 - (antes + despues) / 2
-  }
-  return Date.now() + desfaseServidorMs
-}
-
-const reservarCupoAuth = async (page: Page) => {
-  let ahora = await horaDelServidor(page)
-  let numero = Math.floor(ahora / MINUTO_MS)
-  if (!cubeta) cubeta = { numero, usados: CUPO_UTIL }
-  if (cubeta.numero !== numero) cubeta = { numero, usados: 0 }
-  if (cubeta.usados + 1 > CUPO_UTIL || ahora - numero * MINUTO_MS > ULTIMO_INICIO_SEGURO_MS) {
-    await page.waitForTimeout((numero + 1) * MINUTO_MS - ahora + MARGEN_CUBETA_MS)
-    ahora = await horaDelServidor(page)
-    numero = Math.floor(ahora / MINUTO_MS)
-    cubeta = { numero, usados: 0 }
-  }
-  cubeta.usados += 1
-}
-
 /** `/me` responde cuando la sesión terminó de hidratarse. */
 const esperarSesion = (page: Page): Promise<Response> =>
   page.waitForResponse((respuesta) => rutaDe(respuesta.url()) === '/api/me')
@@ -175,7 +126,7 @@ test.use({ trace: 'off' })
 
 test.describe('entrada a la Agenda', () => {
   // Esperar una cubeta nueva del rate limit puede llevar hasta un minuto.
-  test.describe.configure({ timeout: 180_000 })
+  test.describe.configure({ timeout: TIMEOUT_CON_CUPO_AUTH_MS })
 
   test('/ sin sesión: login y después la Agenda, estable al recargar', async ({ page }) => {
     const rutas = registrarNavegaciones(page)
