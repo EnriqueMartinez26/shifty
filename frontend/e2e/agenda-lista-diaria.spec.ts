@@ -72,7 +72,8 @@ const nextCalendarDate = (dateKey: string) => {
 
 const createPendingDepositBooking = async (
   request: APIRequestContext,
-  dateKey: string
+  dateKey: string,
+  retry: number
 ): Promise<string> => {
   const apiBaseUrl = process.env.E2E_API_URL
   if (!apiBaseUrl) throw new Error('E2E_API_URL no pertenece a esta corrida aislada')
@@ -94,7 +95,8 @@ const createPendingDepositBooking = async (
   })
   expect(whatsappResponse.status(), await whatsappResponse.text()).toBe(200)
 
-  const clientName = `QA Seña ${runId.slice(-6)}`
+  const attempt = `${runId.slice(-6)}-${retry}`
+  const clientName = `QA Seña ${attempt}`
   const serviceResponse = await request.post(`${apiBaseUrl}/services/`, {
     headers,
     data: {
@@ -117,7 +119,7 @@ const createPendingDepositBooking = async (
     headers,
     data: {
       kind: 'resource',
-      display_name: `Recurso QA Seña ${runId.slice(-6)}`,
+      display_name: `Recurso QA Seña ${attempt}`,
       service_ids: [serviceId]
     }
   })
@@ -141,11 +143,11 @@ const createPendingDepositBooking = async (
       staff_id: staffId,
       starts_at: new Date(`${dateKey}T11:00:00-03:00`).toISOString(),
       client_name: clientName,
-      client_phone: '+5491155550031',
+      client_phone: `+54911555500${31 + retry * 2}`,
       client_email: 'qa-agenda-deposit@example.com',
       payment_method: 'manual',
       accepts_terms: true,
-      idempotency_key: `agenda-pending-${runId}`
+      idempotency_key: `agenda-pending-${runId}-${retry}`
     }
   })
   expect(bookingResponse.status()).toBe(201)
@@ -234,13 +236,14 @@ test.describe('Agenda diaria del panel', () => {
     const dateKey = await datePicker.inputValue()
     expect(dateKey).toBe(nextCalendarDate(todayDateKey))
 
-    const pendingClientName = await createPendingDepositBooking(request, dateKey)
+    const pendingClientName = await createPendingDepositBooking(request, dateKey, testInfo.retry)
     await page.reload()
     await expect(page.getByRole('heading', { name: 'Agenda', exact: true })).toBeVisible()
     await page.getByLabel('Otra fecha').fill(dateKey)
     const pendingCard = page.locator('article').filter({ hasText: pendingClientName })
     await expect(pendingCard).toBeVisible()
-    await expect(pendingCard.getByRole('img')).toHaveAttribute('aria-label', 'Pendiente de pago')
+    await expect(pendingCard.getByTestId('agenda-event-status')).toHaveText('Pendiente de pago')
+    await expect(pendingCard.getByText('Pendiente de pago', { exact: true })).toBeVisible()
     await expect(pendingCard).toHaveCSS('background-color', 'rgb(255, 240, 213)')
     await page.screenshot({ path: testInfo.outputPath('agenda-pendiente.png'), fullPage: true })
 
@@ -258,23 +261,29 @@ test.describe('Agenda diaria del panel', () => {
       .getByRole('combobox', { name: 'Servicio', exact: true })
       .selectOption(fixture.services[0]!.id)
     await appointmentForm.getByLabel('Fecha', { exact: true }).fill(dateKey)
-    await appointmentForm.getByLabel('Hora', { exact: true }).fill('13:00')
-    const clientName = `QA Agenda ${runId.slice(-6)}`
+    await appointmentForm
+      .getByLabel('Hora', { exact: true })
+      .fill(testInfo.retry ? '13:30' : '13:00')
+    const clientName = `QA Agenda ${runId.slice(-6)}-${testInfo.retry}`
     await appointmentForm.getByLabel('Nombre del cliente', { exact: true }).fill(clientName)
-    await appointmentForm.getByLabel('Teléfono', { exact: true }).fill('+5491155550032')
+    await appointmentForm
+      .getByLabel('Teléfono', { exact: true })
+      .fill(`+54911555500${32 + testInfo.retry * 2}`)
     await assertOrangeButtonsHaveWhiteContent(page, appointmentForm)
     await appointmentForm.getByRole('button', { name: 'Crear Turno' }).click()
 
     const card = page.locator('article').filter({ hasText: clientName })
     await expect(card).toBeVisible()
-    const initialStatus = card.getByRole('img')
-    await expect(initialStatus).toHaveAttribute('aria-label', 'Confirmado')
-    await expect(card).not.toContainText('Confirmado')
+    await expect(card.getByTestId('agenda-event-status')).toHaveText('Confirmado')
+    await expect(card.getByText('Confirmado', { exact: true })).toBeVisible()
     await expect(card).toHaveCSS('background-color', 'rgb(220, 245, 225)')
     await page.screenshot({ path: testInfo.outputPath('agenda-confirmado.png'), fullPage: true })
 
-    await card.getByRole('button', { name: 'Ver turno' }).click()
+    const openDetail = card.getByRole('button', { name: 'Ver turno' })
+    await openDetail.focus()
+    await page.keyboard.press('Enter')
     const detail = page.getByRole('dialog', { name: clientName })
+    await expect(detail.getByRole('button', { name: 'Cerrar detalle del turno' })).toBeFocused()
     await expect(detail.getByText('Confirmado')).toBeVisible()
     await page.screenshot({
       path: testInfo.outputPath('agenda-detalle-confirmado.png'),
@@ -283,9 +292,15 @@ test.describe('Agenda diaria del panel', () => {
 
     await detail.getByRole('button', { name: 'Cancelar turno' }).click()
     const cancelDialog = page.getByRole('alertdialog')
+    await expect(cancelDialog).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(cancelDialog).not.toBeVisible()
+    await expect(detail).toBeVisible()
+    await detail.getByRole('button', { name: 'Cancelar turno' }).click()
     await cancelDialog.getByRole('button', { name: 'Cancelar turno' }).click()
     await expect(detail.getByText('Cancelado')).toBeVisible()
-    await expect(card.getByRole('img', { name: 'Cancelado' })).toBeVisible()
+    await expect(card.getByTestId('agenda-event-status')).toHaveText('Cancelado')
+    await expect(card.getByText('Cancelado', { exact: true })).toBeVisible()
     await expect(card).toHaveCSS('background-color', 'rgb(255, 218, 218)')
     await page.screenshot({
       path: testInfo.outputPath('agenda-estados-verde-naranja-rojo.png'),
@@ -305,5 +320,9 @@ test.describe('Agenda diaria del panel', () => {
       path: testInfo.outputPath('agenda-reflow-200-equivalent.png'),
       fullPage: true
     })
+    await expect(detail.getByRole('button', { name: 'Cerrar detalle del turno' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(detail).not.toBeVisible()
+    await expect(openDetail).toBeFocused()
   })
 })
