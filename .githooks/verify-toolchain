@@ -34,6 +34,6 @@ check_optional() {
 check_version "Node.js" "$(node --version)" "v26.5.0" "v24.18.0"
 check_version "npm" "$(npm --version)" "11.17.0" "11.16.0"
 check_optional "Python" "python" "Python 3.14.6"
-check_optional "uv" "uv" "uv 0.11.29"
+check_optional "uv" "uv" "uv 0.11.29" "uv 0.11.29 (901092ee1 2026-07-15 x86_64-pc-windows-msvc)"
 
 printf '[toolchain] OK (Node %s, npm %s)\n' "$(node --version)" "$(npm --version)"

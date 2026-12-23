@@ -48,7 +48,9 @@ export const AgendaDailyList: React.FC<AgendaDailyListProps> = ({
       >
         <h3
           id="agenda-daily-heading"
-          className="break-words text-xl font-black sm:text-2xl"
+          tabIndex={-1}
+          data-agenda-detail-focus-heading=""
+          className="break-words text-xl font-black focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020] sm:text-2xl"
           style={{ color: colors2000s.text.primary }}
         >
           {dateLabel}

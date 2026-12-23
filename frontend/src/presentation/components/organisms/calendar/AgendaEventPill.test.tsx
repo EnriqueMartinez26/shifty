@@ -1,4 +1,6 @@
-import { render, screen } from '@testing-library/react'
+import type { ReactNode } from 'react'
+
+import { render, screen, within } from '@testing-library/react'
 
 import { AgendaEventPill } from './AgendaEventPill'
 import { colors2000s } from '../../../../theme/colors'
@@ -28,10 +30,25 @@ const block: UnifiedCalendarEvent = {
   staffId: 'st-1',
   staffName: 'Ana Gomez',
   title: 'Almuerzo',
-  subtitle: 'Bloqueo',
+  subtitle: 'Bloqueo de agenda',
   startsAt: new Date('2026-09-15T15:00:00Z'),
   endsAt: new Date('2026-09-15T16:00:00Z'),
   status: 'blocked'
+}
+
+/**
+ * Texto que se ve en pantalla: ni el elemento ni sus ancestros lo ocultan
+ * (`hidden`, `sr-only`, `aria-hidden`, `display: none`). jsdom no aplica
+ * Tailwind, asi que se miran las clases que esconden.
+ */
+const expectShownOnScreen = (element: HTMLElement) => {
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+    expect(node.hidden).toBe(false)
+    expect(node.getAttribute('aria-hidden')).not.toBe('true')
+    expect(node.classList.contains('sr-only')).toBe(false)
+    expect(node.classList.contains('hidden')).toBe(false)
+    expect(node.style.display).not.toBe('none')
+  }
 }
 
 describe('AgendaEventPill', () => {
@@ -40,7 +57,7 @@ describe('AgendaEventPill', () => {
       <AgendaEventPill event={appointment} actions={<button type="button">Confirmar</button>} />
     )
     // QA 2026-10-02: el estado salia crudo ('CONFIRMED' con uppercase).
-    expect(screen.getByRole('img', { name: 'Confirmado' })).toBeInTheDocument()
+    expectShownOnScreen(screen.getByText('Confirmado'))
     expect(screen.getByText('Carla Ruiz')).toBeInTheDocument()
     expect(screen.getByText('Corte')).toBeInTheDocument()
     expect(screen.getByText('10:00')).toBeInTheDocument()
@@ -51,7 +68,7 @@ describe('AgendaEventPill', () => {
 
   it('rotula un bloqueo como Bloqueo en la version compacta', () => {
     render(<AgendaEventPill event={block} compact actions={null} />)
-    expect(screen.getByText('Bloqueo')).toBeInTheDocument()
+    expect(screen.getByText('Bloqueo de agenda')).toBeInTheDocument()
     expect(screen.getByText('Almuerzo')).toBeInTheDocument()
     const card = screen.getByText('Almuerzo').closest('article')
     if (!card) throw new Error('Falta la tarjeta del bloqueo')
@@ -87,5 +104,112 @@ describe('AgendaEventPill: detalle', () => {
     screen.getByRole('button', { name: 'Ver turno' }).click()
 
     expect(onViewDetails).toHaveBeenCalledWith(appointment)
+  })
+})
+
+// Review de #386 (2026-12-22): "Pendiente" y "Pendiente de pago" usaban el
+// mismo reloj y fondos casi iguales, y el estado solo vivia en el `title` del
+// icono. En el celular no hay hover: quien atiende no veia si faltaba la seña.
+describe('AgendaEventPill: estado visible sin depender del color', () => {
+  const statusOf = (status: string, compact: boolean) => {
+    const { unmount } = render(
+      <AgendaEventPill event={{ ...appointment, status }} compact={compact} actions={null} />
+    )
+    const badge = screen.getByTestId('agenda-event-status')
+    const result = {
+      text: badge.textContent,
+      icon: badge.querySelector('svg')?.getAttribute('class') ?? ''
+    }
+    expectShownOnScreen(badge)
+    expect(badge).not.toHaveAttribute('title')
+    unmount()
+    return result
+  }
+
+  it.each([
+    ['escritorio', false],
+    ['mes y móvil', true]
+  ])('distingue pendiente de pendiente de pago con texto e icono propios (%s)', (_, compact) => {
+    const pending = statusOf('pending', compact)
+    const pendingPayment = statusOf('pending_payment', compact)
+    expect(pending.text).toBe('Pendiente')
+    expect(pendingPayment.text).toBe('Pendiente de pago')
+    expect(pendingPayment.icon).toContain('lucide-banknote')
+    expect(pending.icon).not.toBe(pendingPayment.icon)
+  })
+
+  it.each([
+    ['escritorio', false],
+    ['mes y móvil', true]
+  ])('distingue confirmado de completado con texto e icono propios (%s)', (_, compact) => {
+    const confirmed = statusOf('confirmed', compact)
+    const completed = statusOf('completed', compact)
+    expect(confirmed.text).toBe('Confirmado')
+    expect(completed.text).toBe('Completado')
+    expect(confirmed.icon).not.toBe(completed.icon)
+  })
+
+  it('un bloqueo no muestra rotulo de estado de turno', () => {
+    render(<AgendaEventPill event={block} actions={null} />)
+    expect(screen.queryByTestId('agenda-event-status')).not.toBeInTheDocument()
+  })
+})
+
+// Review de #386 (2026-12-22): a 1280x900 la tarjeta del mes medía 89 px y la
+// columna fija de hora (5rem + gap) dejaba 0 px al cliente y al servicio.
+describe('AgendaEventPill: vista mes compacta', () => {
+  /** La columna fija de hora de 5rem que dejaba 0 px al contenido en el mes. */
+  const hasFixedTimeColumn = (card: Element) =>
+    Array.from(card.querySelectorAll('*')).some((node) =>
+      node.getAttribute('class')?.split(/\s+/).includes('grid-cols-[5rem_minmax(0,1fr)]')
+    )
+
+  const compactCard = (event: UnifiedCalendarEvent, actions: ReactNode = null) => {
+    render(<AgendaEventPill event={event} compact actions={actions} />)
+    const card = screen.getByText(event.title).closest('article')
+    if (!card) throw new Error('Falta la tarjeta')
+    return card
+  }
+
+  it('usa una sola columna, sin la columna fija de hora', () => {
+    const card = compactCard(appointment)
+    expect(hasFixedTimeColumn(card)).toBe(false)
+    expect(card).toHaveClass('p-2')
+    const time = within(card).getByTestId('agenda-event-time')
+    expect(within(time).getByText('10:00')).toHaveClass('whitespace-nowrap')
+    expect(within(time).getByText('10:30')).toHaveClass('whitespace-nowrap')
+    expect(within(card).getByText('Carla Ruiz')).toHaveClass('line-clamp-2', 'break-words')
+    expect(within(card).getByText('Corte')).toHaveClass('line-clamp-2', 'break-words')
+    expect(within(card).getByText('Ana Gomez')).toBeInTheDocument()
+  })
+
+  it('la tarjeta cancelada y su fila de acciones envuelven dentro de la celda', () => {
+    const card = compactCard(
+      { ...appointment, status: 'cancelled' },
+      <a href="https://wa.me/1" aria-label="Invitar a volver">
+        wa
+      </a>
+    )
+    expectShownOnScreen(within(card).getByText('Cancelado'))
+    expect(hasFixedTimeColumn(card)).toBe(false)
+    const actions = within(card).getByTestId('agenda-event-actions')
+    expect(actions).toHaveClass('flex-wrap', 'min-w-0')
+    expect(within(actions).getByRole('link', { name: 'Invitar a volver' })).toBeInTheDocument()
+  })
+
+  // Review de #386/#387 (2026-12-22): "Ver turno" con px-4 medía unos 72 px de
+  // contenido minimo en una tarjeta de unos 74 px a 1280.
+  it('"Ver turno" usa el boton compacto sin perder el objetivo tactil', () => {
+    render(<AgendaEventPill event={appointment} compact actions={null} onViewDetails={jest.fn()} />)
+    const button = screen.getByRole('button', { name: 'Ver turno' })
+    expect(button).toHaveClass('min-h-12', 'px-2', 'text-xs')
+    expect(button).not.toHaveClass('px-4')
+  })
+
+  it('lista y semana conservan la columna de hora', () => {
+    render(<AgendaEventPill event={appointment} actions={null} />)
+    const card = screen.getByText('Carla Ruiz').closest('article')
+    if (!card) throw new Error('Falta la tarjeta')
+    expect(hasFixedTimeColumn(card)).toBe(true)
   })
 })
