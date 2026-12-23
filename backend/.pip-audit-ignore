@@ -8,3 +8,6 @@
 # Ejemplo:
 #   # ecdsa sin fix upstream; no se usa para firmar (ok de <dueno>, revisar 2026-12-01)
 #   PYSEC-2026-0000
+
+# Pillow 13.0.0 sin version corregida publicada; analisis estatico de Shifty y ReportLab 5.1.0 no encontro uso de ImageMath (alcance dinamico no confirmado). Aceptacion temporal de Enrique Martinez, 2026-12-22 ART; retirar con fix, revisar a mas tardar 2027-01-09; seguimiento #391.
+CVE-2026-137940
