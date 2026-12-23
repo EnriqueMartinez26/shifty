@@ -9,22 +9,14 @@ import type { CalendarView } from '../components/organisms/calendar/AgendaToolba
 
 const STORAGE_PREFIX = 'shifty.agenda.view'
 
-/** Por debajo de `md` (768 px) la grilla del dia y la del mes no entran. */
-const PHONE_QUERY = '(max-width: 767px)'
-
-const VIEWS: readonly CalendarView[] = ['day', 'week', 'month', 'list']
+const VIEWS: readonly CalendarView[] = ['daily', 'day', 'week', 'month', 'list']
 
 const isCalendarView = (value: unknown): value is CalendarView =>
   typeof value === 'string' && (VIEWS as readonly string[]).includes(value)
 
 const keyFor = (userId: string | undefined) => `${STORAGE_PREFIX}:${userId ?? 'anon'}`
 
-const isPhoneViewport = (): boolean =>
-  typeof window !== 'undefined' &&
-  typeof window.matchMedia === 'function' &&
-  window.matchMedia(PHONE_QUERY).matches
-
-/** La guardada del usuario o, sin ninguna, Lista en el telefono y Día si no. */
+/** La vista guardada en escritorio o, sin ninguna, la agenda diaria. */
 export const initialAgendaView = (userId: string | undefined): CalendarView => {
   try {
     const saved = window.localStorage.getItem(keyFor(userId))
@@ -32,7 +24,7 @@ export const initialAgendaView = (userId: string | undefined): CalendarView => {
   } catch {
     // Sin almacenamiento: vale la vista por defecto.
   }
-  return isPhoneViewport() ? 'list' : 'day'
+  return 'daily'
 }
 
 export const saveAgendaView = (userId: string | undefined, view: CalendarView): void => {

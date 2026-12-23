@@ -11,6 +11,8 @@ interface ConfirmDialogProps {
   confirmLabel?: string
   /** Texto del boton que no hace nada; por defecto "Cancelar". */
   cancelLabel?: string
+  /** Sube sobre otro dialogo abierto (el detalle de la Agenda, z-50). */
+  stackAboveDialogs?: boolean
 }
 
 /**
@@ -24,9 +26,11 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   onConfirm,
   onCancel,
   confirmLabel = 'Confirmar',
-  cancelLabel = 'Cancelar'
+  cancelLabel = 'Cancelar',
+  stackAboveDialogs = false
 }) => {
   const titleId = useId()
+  const dialogRef = useRef<HTMLDivElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
   const confirmRef = useRef<HTMLButtonElement>(null)
 
@@ -38,6 +42,24 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       if (previous instanceof HTMLElement) previous.focus()
     }
   }, [])
+
+  // Solo la confirmacion apilada captura teclas si el foco se perdio fuera
+  // de ella (por ejemplo al pulsar sobre texto). El detalle inferior no
+  // puede recibir Escape ni Tab mientras la confirmacion siga abierta.
+  useEffect(() => {
+    if (!stackAboveDialogs) return
+    const recoverKeyboard = (event: KeyboardEvent) => {
+      const dialog = dialogRef.current
+      if (!dialog || (event.target instanceof Node && dialog.contains(event.target))) return
+      if (event.key !== 'Escape' && event.key !== 'Tab') return
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.key === 'Escape') onCancel()
+      else (event.shiftKey ? confirmRef : cancelRef).current?.focus()
+    }
+    document.addEventListener('keydown', recoverKeyboard, true)
+    return () => document.removeEventListener('keydown', recoverKeyboard, true)
+  }, [stackAboveDialogs, onCancel])
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === 'Escape') {
@@ -54,11 +76,12 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
 
   return (
     <div
+      ref={dialogRef}
       role="alertdialog"
       aria-modal="true"
       aria-labelledby={titleId}
       onKeyDown={handleKeyDown}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      className={`fixed inset-0 ${stackAboveDialogs ? 'z-[110]' : 'z-50'} flex items-center justify-center bg-black/40 p-4`}
     >
       <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl space-y-6">
         <p id={titleId} className="text-sm font-bold text-gray-700">
