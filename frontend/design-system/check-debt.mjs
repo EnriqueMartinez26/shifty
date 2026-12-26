@@ -1,6 +1,6 @@
 /** `npm run design:debt`: fails when this branch adds design debt to its base. */
 import { execFileSync } from 'node:child_process'
-import { existsSync, globSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -16,6 +16,7 @@ import { findSurfaceColors } from './surface-colors.mjs'
 import * as tokens from '../src/theme/colors.ts'
 
 const DECISIONS = 'docs/DECISIONES.md'
+const APPOINTMENT_STYLES = 'src/presentation/lib/appointmentStatusStyle.ts'
 const git = (args, env = {}) =>
   execFileSync('git', args, {
     cwd: root,
@@ -68,13 +69,10 @@ try {
   )
 
   const baseTokens = { ...(await import(pathToFileURL(join(baseRoot, TOKEN_SOURCE)).href)) }
+  // Only the pull request that introduces the lock: the colors of the appointment
+  // states already existed, in the style file, and it moves them into tokens.
   const isIntroduced = !existsSync(join(baseRoot, 'design-system/approved-palette.mjs'))
-  const colorsInBase = () =>
-    new Set(
-      globSync('src/**/*.{ts,tsx}', { cwd: baseRoot }).flatMap((file) =>
-        findStaticColors(readFileSync(join(baseRoot, file), 'utf8'))
-      )
-    )
+  const movedIntoTokens = isIntroduced ? findStaticColors(readBase(APPOINTMENT_STYLES)) : []
 
   const changes = {
     'color exceptions': findGrowth(allowedByFile, (file) =>
@@ -86,11 +84,7 @@ try {
     'pairs below AA': findGrowth(contrastDebt, pairsOf(contrast.low)),
     'pairs of disabled controls': findGrowth(inactiveControls, pairsOf(contrast.low)),
     'pairs that cannot be read': findGrowth(unreadablePairs, pairsOf(contrast.unreadable)),
-    palette: findPaletteChanges(
-      { ...tokens },
-      baseTokens,
-      isIntroduced ? colorsInBase() : undefined
-    )
+    palette: findPaletteChanges({ ...tokens }, baseTokens, new Set(movedIntoTokens))
   }
   const grown = Object.entries(changes).filter(([, items]) => items.length > 0)
   for (const [name, items] of grown) {
