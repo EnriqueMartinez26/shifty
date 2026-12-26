@@ -9,7 +9,9 @@ export const TOKEN_SOURCE = 'src/theme/colors.ts'
 
 const activeTheme = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8')
 // Palette names such as `red-600` that `@theme` remaps to a canonical token.
-const themeColors = [...activeTheme.matchAll(/--color-([a-z]+-\d+)\s*:/g)].map(([, name]) => name)
+export const themeColors = [...activeTheme.matchAll(/--color-([a-z]+-\d+)\s*:/g)].map(
+  ([, name]) => name
+)
 
 /** Authorized occurrences per file, `{ file: { color: count } }`. */
 export const allowedByFile = {}
@@ -27,8 +29,8 @@ const withExceptions = (allowed) => ({ [RULE_ID]: ['error', { allowed, themeColo
 /** ESLint blocks of the lock; `eslint.config.mjs` and the lock test share them. */
 export const designLockConfigs = [
   {
-    files: ['src/**/*.{ts,tsx}'],
-    ignores: ['src/**/*.test.{ts,tsx}', 'src/test/**', TOKEN_SOURCE],
+    files: ['src/**/*.{ts,tsx,js,jsx}'],
+    ignores: ['src/**/*.test.{ts,tsx,js,jsx}', 'src/test/**', TOKEN_SOURCE],
     plugins: { 'design-system': { rules: { 'no-static-color': noStaticColor } } },
     rules: withExceptions({})
   },

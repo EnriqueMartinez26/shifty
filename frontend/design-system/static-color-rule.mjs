@@ -34,7 +34,7 @@ const CSS_COLOR_NAMES = new Set(
 const isOpaqueWhite = (color) => /^(white|#fff|#ffff|#ffffff|#ffffffff)$/.test(color)
 
 const TAILWIND_COLOR_UTILITY =
-  'bg|text|border(?:-[lrtbxyse])?|from|to|via|ring|ring-offset|fill|stroke|outline|divide|shadow|inset-shadow|inset-ring|drop-shadow|accent|caret|decoration|placeholder'
+  'bg|text|border(?:-[lrtbxyse])?|from|to|via|ring|ring-offset|fill|stroke|outline|divide|shadow|text-shadow|inset-shadow|inset-ring|drop-shadow|accent|caret|decoration|placeholder'
 const TAILWIND_PALETTE =
   'slate|gray|zinc|neutral|stone|mauve|olive|mist|taupe|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose'
 const PALETTE_CLASS = new RegExp(
@@ -45,12 +45,20 @@ const WHITE_ALPHA_CLASS = new RegExp(
   `(?<![\\w-])(?:${TAILWIND_COLOR_UTILITY})-white/[\\w.%[\\]-]+`,
   'g'
 )
-// `text-[red]`, `bg-[color:red]`, `[color:red]`, `[--accent:red]`.
-const ARBITRARY_NAMED = /\[(?:[\w-]+:)?([a-z]+)(?:\/[\w.%]+)?\]/g
+// Tailwind's own palette read as a variable: `bg-(--color-purple-500)`,
+// `var(--color-purple-500)`, `theme(colors.purple.500)`.
+const PALETTE_REFERENCE = new RegExp(
+  `(?:--color-|\\bcolors\\.)((?:${TAILWIND_PALETTE})[-.]\\d{2,3})(?![\\w-])`,
+  'g'
+)
+// Values where a word can only be a CSS color name: the inside of an arbitrary
+// class (`text-[red]`, `[color:red]`, `shadow-[0_0_4px_red]`) and of a gradient.
+const ARBITRARY_VALUE = /\[(?:[\w-]+:)?([^\s[\]='"]+)\]/g
+const GRADIENT_VALUE = /gradient\(((?:[^()]|\([^()]*\))*)/gi
 
 const HEX = /(?<![\w&/#-])#([0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{4}|[0-9a-f]{3})(?![\w-])/gi
-// A short hex inside a sentence ("Turno #123") is a number, not a color: it only
-// counts alone or next to CSS syntax.
+// A short hex, or one made of digits, inside a sentence ("Turno #123") is a number:
+// it only counts alone or next to CSS syntax.
 const CSS_SYNTAX = /gradient\(|\bsolid\b|\bdashed\b|\binset\b|\d(?:px|rem|em)\b|\[|:\s*#|;/i
 // Only static arguments: `rgba(${rgb}, 0.25)` and `rgb(var(--x))` are computed.
 const COLOR_FUNCTION =
@@ -78,9 +86,9 @@ export const findStaticColors = (text, { cssValue = false, themeColors = new Set
 
   const isWholeValue = /^\s*#[0-9a-f]{3,8}\s*$/i.test(text)
   for (const match of text.matchAll(HEX)) {
-    const isShort = match[1].length <= 4
+    const isNumberLike = match[1].length <= 4 || /^\d+$/.test(match[1])
     if (text.slice(0, match.index).endsWith('url(')) continue
-    if (isShort && !cssValue && !isWholeValue && !CSS_SYNTAX.test(text)) continue
+    if (isNumberLike && !cssValue && !isWholeValue && !CSS_SYNTAX.test(text)) continue
     add(normalize(match[0]))
   }
   for (const [color] of text.matchAll(COLOR_FUNCTION)) add(normalize(color))
@@ -88,12 +96,20 @@ export const findStaticColors = (text, { cssValue = false, themeColors = new Set
     if (!themeColors.has(name)) add(normalize(utility))
   }
   for (const [utility] of text.matchAll(WHITE_ALPHA_CLASS)) add(normalize(utility))
-  for (const [, name] of text.matchAll(ARBITRARY_NAMED)) {
-    if (CSS_COLOR_NAMES.has(name)) add(name)
+  for (const [, name] of text.matchAll(PALETTE_REFERENCE)) {
+    if (!themeColors.has(name.replace('.', '-'))) add(normalize(name.replace('.', '-')))
   }
-  if (cssValue) {
+  const valuesWithNames = cssValue
+    ? [text]
+    : [
+        ...[...text.matchAll(ARBITRARY_VALUE)].map(([, value]) => value.replaceAll('_', ' ')),
+        ...[...text.replace(/\[[^\s\]]*\]/g, ' ').matchAll(GRADIENT_VALUE)].map(
+          ([, value]) => value
+        )
+      ]
+  for (const value of valuesWithNames) {
     // Function names, custom properties and url() are not color names.
-    const words = text.replace(/url\([^)]*\)|--[\w-]+|#[0-9a-f]+/gi, ' ').match(/[a-z-]+/gi) ?? []
+    const words = value.replace(/url\([^)]*\)|--[\w-]+|#[0-9a-f]+/gi, ' ').match(/[a-z-]+/gi) ?? []
     for (const word of words) {
       if (CSS_COLOR_NAMES.has(word.toLowerCase())) add(word.toLowerCase())
     }
@@ -103,8 +119,9 @@ export const findStaticColors = (text, { cssValue = false, themeColors = new Set
 
 const COLOR_PROPERTY =
   /^(--.*|.*color|background|backgroundImage|border(Top|Right|Bottom|Left|Block|Inline)?|outline|fill|stroke|boxShadow|textShadow|filter|backdropFilter|textDecoration|columnRule)$/i
+// Attribute of an element, or the same key in a props or navigation object.
 const NOT_A_COLOR_ATTRIBUTE = /^(href|to|id|htmlFor|key|xlinkHref|aria-.*|data-.*)$/
-const SELECTOR_CALL = /^(querySelector|querySelectorAll|closest|matches|getElementById)$/
+const SELECTOR_CALL = /^(querySelector|querySelectorAll|closest|matches|getElementById|locator)$/
 
 const keyName = (node) => {
   if (!node) return undefined
@@ -184,7 +201,7 @@ export const noStaticColor = {
 
     const check = (node, text) => {
       const { property, attribute, method } = receiverOf(node)
-      if (attribute && NOT_A_COLOR_ATTRIBUTE.test(attribute)) return
+      if (NOT_A_COLOR_ATTRIBUTE.test(attribute ?? property ?? '')) return
       if (method && SELECTOR_CALL.test(method)) return
       const cssValue = COLOR_PROPERTY.test(property ?? attribute ?? '')
       for (const color of findStaticColors(text, { cssValue, themeColors: theme })) {

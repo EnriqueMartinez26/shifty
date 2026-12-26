@@ -7,10 +7,13 @@ import { fileURLToPath } from 'node:url'
 import tsParser from '@typescript-eslint/parser'
 import { ESLint, Linter } from 'eslint'
 
+import { approvedPalette } from './approved-palette.mjs'
 import { colorExceptionGroups, staticSurfaceExceptions } from './color-exceptions.mjs'
-import { allowedByFile, designLockConfigs, RULE_ID } from './lock-config.mjs'
+import { allowedByFile, designLockConfigs, RULE_ID, themeColors } from './lock-config.mjs'
 import { findStaticColors } from './static-color-rule.mjs'
-import { buttonStyles2000s, colors2000s, orangeCtaGradient } from '../src/theme/colors.ts'
+import * as tokens from '../src/theme/colors.ts'
+
+const { buttonStyles2000s, colors2000s, orangeCtaGradient } = tokens
 
 // Design System Lock (DESIGN.md). Runs in `npm run check`, so it gates the
 // pre-commit hook and the `standards` job of CI.
@@ -49,6 +52,12 @@ test('the approved Shifty brand ramp and its white text do not change', () => {
   assert.equal(buttonStyles2000s.selected.color, '#ffffff')
 })
 
+// Without this, a screen-specific orange written inside colors.ts would pass:
+// it is a token, and a dark orange even meets AA.
+test('colors.ts exports exactly the approved palette', () => {
+  assert.deepEqual({ ...tokens }, approvedPalette)
+})
+
 for (const [name, code, expected] of [
   [
     'the removed Agenda orange',
@@ -78,6 +87,21 @@ for (const [name, code, expected] of [
     'a class built in a template',
     '<a className={`p-2 ${x} text-sky-700/50`} />',
     ['text-sky-700/50']
+  ],
+  [
+    'names in a gradient held by a constant',
+    `const s = 'linear-gradient(180deg, darkorange 0%, orangered)'`,
+    ['darkorange', 'orangered']
+  ],
+  [
+    'names inside a compound arbitrary value',
+    `<a className="bg-[linear-gradient(180deg,tomato,red)] shadow-[0_0_4px_red]" />`,
+    ['tomato', 'red', 'red']
+  ],
+  [
+    'the Tailwind palette read as a variable',
+    `<a className="bg-(--color-purple-500) text-[theme(colors.sky.500)]" />`,
+    ['purple-500', 'sky-500']
   ]
 ]) {
   test(`rejects ${name}`, () => {
@@ -94,11 +118,18 @@ for (const [name, code] of [
   ['a tint of a configured color', '<a style={{ background: `${service.color}22` }} />'],
   ['a computed color', 'const s = `rgba(${toRgb(theme.fill).join(", ")}, 0.25)`'],
   ['theme variables', `<a className="outline-[var(--color-brand-accent)] bg-primary" />`],
-  ['a palette class remapped by the theme', `<a className="text-red-600 bg-white" />`],
+  [
+    'a palette class remapped by the theme',
+    `<a className="text-red-600 bg-white fill-(--color-red-600)" />`
+  ],
   ['opaque white', `<a style={{ background: 'white', color: '#ffffff' }} />`],
   ['keywords', `<a style={{ background: 'transparent', color: 'currentColor' }} />`],
   ['comments', `// review of #386\n/* #bc4b09 */\nconst a = 1`],
-  ['ids, anchors and numbers', `<a href="#fade" id="#123" title="Turno #123" />`],
+  [
+    'ids, anchors and numbers',
+    `<a href="#fade" id="#123" title="Turno #123" aria-label="Pedido #123456" />`
+  ],
+  ['anchors in objects', `const link = { href: '#fade' }`],
   ['selectors and SVG references', `document.querySelector('#abc'); const s = 'url(#fade)'`],
   ['words that are also color names', `const label = 'red de contactos', plan = 'gold'`],
   ['sizes in arbitrary classes', `<a className="text-[10px] stroke-[3px] border-l-[6px]" />`]
@@ -121,9 +152,9 @@ test('src has no unauthorized or stale color, even behind eslint-disable', async
     cwd: root,
     overrideConfigFile: true,
     allowInlineConfig: false,
-    overrideConfig: [{ files: ['src/**/*.{ts,tsx}'], languageOptions }, ...designLockConfigs]
+    overrideConfig: [{ files: ['src/**/*.{ts,tsx,js,jsx}'], languageOptions }, ...designLockConfigs]
   })
-  const results = await eslint.lintFiles(['src/**/*.{ts,tsx}'])
+  const results = await eslint.lintFiles(['src/**/*.{ts,tsx,js,jsx}'])
   assert.ok(results.length > 300, `only ${results.length} files were checked`)
   const problems = results.flatMap(({ filePath, messages }) =>
     messages.map(({ line, message }) => `${filePath.slice(root.length)}:${line} ${message}`)
@@ -141,13 +172,21 @@ test('every exception names an existing file and its reason', () => {
   }
 })
 
+test('Tailwind does not turn the forbidden examples of the lock into CSS', () => {
+  const css = read('src/index.css')
+  for (const source of ['../design-system', '../DESIGN.md']) {
+    assert.ok(css.includes(`@source not '${source}';`), source)
+  }
+})
+
 test('stylesheets, HTML shells and the manifest only repeat canonical values', () => {
   const canonical = new Set(
     [...read('src/theme/colors.ts').matchAll(/#[0-9a-f]{6}\b/gi)].map(([hex]) => hex.toLowerCase())
   )
-  const files = globSync('{src/**/*.css,*.html,public/*.{webmanifest,svg}}', { cwd: root }).map(
-    (file) => file.replaceAll('\\', '/')
-  )
+  const theme = { themeColors: new Set(themeColors) }
+  const files = globSync('{src/**/*.{css,svg},*.html,public/*.{webmanifest,svg}}', {
+    cwd: root
+  }).map((file) => file.replaceAll('\\', '/'))
   assert.ok(files.includes('src/index.css') && files.includes('public/manifest.webmanifest'))
   for (const file of files) {
     const content = read(file).replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->/g, '')
@@ -157,7 +196,7 @@ test('stylesheets, HTML shells and the manifest only repeat canonical values', (
           findStaticColors(value.replace(/#[0-9a-f]+|\w+\([^)]*\)/gi, ' '), { cssValue: true })
         )
       : []
-    const unauthorized = [...findStaticColors(content), ...names].filter(
+    const unauthorized = [...findStaticColors(content, theme), ...names].filter(
       (color) => !canonical.has(color)
     )
     assert.deepEqual(unauthorized, staticSurfaceExceptions[file] ?? [], file)

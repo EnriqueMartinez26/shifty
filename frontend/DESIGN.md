@@ -52,7 +52,8 @@ contrast included.
 | State of an appointment               | `appointmentStatus.*`, read through `statusStyle()`     |
 | Keyboard focus                        | `--color-brand-accent`                                  |
 
-Orange is a fill, never text or an icon on a light surface. `orange.heading`,
+Orange is a fill. New code does not use it for text or icons on a light surface;
+the orange icons of `superadmin/palette.ts` predate this rule and are not a model. `orange.heading`,
 `orange.accent` and the `orange-*` utilities are neutral grays kept for old
 consumers; new code uses `text.*`.
 
@@ -82,7 +83,9 @@ The admin panel always uses the Shifty identity, whatever the store color is.
   Inputs are 16 px on phones, so the browser does not zoom.
 - Spacing follows the Tailwind scale. Related controls are 8 px apart, sections
   16 to 24 px.
-- Panels use an 8 px radius and inner surfaces 6 px. `buttonStyles2000s.default`
+- Panels built with the shared surface styles use an 8 px radius and inner surfaces
+  6 px. Page headers and older panels are rounder: match the surrounding screen and
+  do not change their radius in passing. `buttonStyles2000s.default`
   fixes 4 px on purpose.
 - Raised surfaces separate sections; inset surfaces are for inputs and dense data.
 
@@ -192,12 +195,18 @@ ESLint also marks the violation in the editor. The lock lives in `design-system/
 
 - `static-color-rule.mjs` finds colors in TypeScript, JSX, inline SVG and Tailwind
   classes. Comments, ids, anchors, tests and runtime values are not colors.
-- `design-lock.test.mjs` pins the brand ramp, checks that the rule rejects and
+- `approved-palette.mjs` records every approved token with its exact value. The lock
+  compares it with `colors.ts`, so a new token or variant also has to be written
+  there, in plain sight of the reviewer.
+- `design-lock.test.mjs` pins the brand ramp and the palette, checks that the rule rejects and
   accepts what it should, scans `src` ignoring `eslint-disable`, and checks the
   stylesheets, the HTML shells and the manifest.
 - `color-exceptions.mjs` lists the colors that predate the lock, by file, exact
   value and exact count. It only shrinks. `data` is merchant data; `debt` is
   migrated when the file is touched. Adding an entry follows section 8.
 
-What it does not see: a color assembled at runtime from pieces, raster images, and
-a wrong combination of valid tokens. Review covers those.
+What it does not see: a color assembled at runtime from pieces, a CSS color name in
+a constant or property whose name does not say it is a color (`const x = 'tomato'`),
+raster images, and a wrong combination of valid tokens. And a file can always be
+edited: someone who changes `colors.ts` and `approved-palette.mjs` together passes the
+lock, so that pair in a diff means "ask for the owner's approval". Review covers those.

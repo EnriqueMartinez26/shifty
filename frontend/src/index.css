@@ -1,5 +1,9 @@
 @import 'tailwindcss';
 
+/* The lock and DESIGN.md quote forbidden classes as examples: they are not UI. */
+@source not '../design-system';
+@source not '../DESIGN.md';
+
 @theme {
   --color-primary: #ff8c42;
   --color-primary-foreground: #ffffff;
