@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
 import { existsSync, globSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
 
-import tsParser from '@typescript-eslint/parser'
-import { ESLint, Linter } from 'eslint'
+import { ESLint } from 'eslint'
 
 import { approvedPalette } from './approved-palette.mjs'
 import { colorExceptionGroups, staticSurfaceExceptions } from './color-exceptions.mjs'
 import { allowedByFile, designLockConfigs, RULE_ID, themeColors } from './lock-config.mjs'
+import { languageOptions, reported as reportedBy, root } from './lint-snippet.mjs'
 import { findStaticColors } from './static-color-rule.mjs'
+import { findSurfaceColors } from './surface-colors.mjs'
 import * as tokens from '../src/theme/colors.ts'
 
 const { buttonStyles2000s, colors2000s, orangeCtaGradient } = tokens
@@ -21,23 +21,8 @@ const { buttonStyles2000s, colors2000s, orangeCtaGradient } = tokens
 // 2026-12-26: Agenda shipped its own orange (#BC4B09 to #A53C06, #386) with
 // every check green. These tests make that class of change fail.
 
-const root = fileURLToPath(new URL('..', import.meta.url))
 const read = (file) => readFileSync(join(root, file), 'utf8')
-const languageOptions = {
-  parser: tsParser,
-  parserOptions: { ecmaVersion: 2023, sourceType: 'module', ecmaFeatures: { jsx: true } }
-}
-
-/** Colors the lock reports for a snippet placed in `file`. */
-const reported = (code, file = 'src/presentation/components/Example.tsx') =>
-  new Linter({ cwd: root })
-    .verify(code, [{ files: ['**/*.{ts,tsx}'], languageOptions }, ...designLockConfigs], {
-      filename: join(root, file)
-    })
-    .map(({ ruleId, message }) => {
-      assert.equal(ruleId, RULE_ID, message)
-      return /"([^"]+)"/.exec(message)[1]
-    })
+const reported = (code, file) => reportedBy(RULE_ID, code, file)
 
 test('two colors with the same digits are not the same color', () => {
   assert.notDeepEqual(findStaticColors('rgb(142 51 5)'), findStaticColors('rgb(14 25 15)'))
@@ -157,9 +142,12 @@ test('src has no unauthorized or stale color, even behind eslint-disable', async
     cwd: root,
     overrideConfigFile: true,
     allowInlineConfig: false,
-    overrideConfig: [{ files: ['src/**/*.{ts,tsx,js,jsx}'], languageOptions }, ...designLockConfigs]
+    overrideConfig: [
+      { files: ['src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'], languageOptions },
+      ...designLockConfigs
+    ]
   })
-  const results = await eslint.lintFiles(['src/**/*.{ts,tsx,js,jsx}'])
+  const results = await eslint.lintFiles(['src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'])
   assert.ok(results.length > 300, `only ${results.length} files were checked`)
   const problems = results.flatMap(({ filePath, messages }) =>
     messages.map(({ line, message }) => `${filePath.slice(root.length)}:${line} ${message}`)
@@ -184,26 +172,49 @@ test('Tailwind does not turn the forbidden examples of the lock into CSS', () =>
   }
 })
 
-test('stylesheets, HTML shells and the manifest only repeat canonical values', () => {
+const NOT_SERVED = new Set(['node_modules', 'dist', 'coverage', 'test-results', 'e2e'])
+const servedFiles = globSync('**/*', {
+  cwd: root,
+  withFileTypes: true,
+  exclude: ({ name }) => NOT_SERVED.has(name) || name === 'playwright-report'
+})
+  .filter((entry) => entry.isFile())
+  .map((entry) => relative(root, join(entry.parentPath, entry.name)).replaceAll('\\', '/'))
+const SURFACE = /\.(css|scss|sass|less|pcss|svg|html|xml|webmanifest)$/
+const DATA = /^(src|public)\/.*\.json$/
+const LINTED = /^src\/.*\.[cm]?[jt]sx?$/
+const WITHOUT_READABLE_COLORS = /\.(png|jpe?g|webp|avif|ico|woff2?|txt)$/
+
+test('stylesheets, SVG, HTML and data only repeat canonical values', () => {
   const canonical = new Set(
     [...read('src/theme/colors.ts').matchAll(/#[0-9a-f]{6}\b/gi)].map(([hex]) => hex.toLowerCase())
   )
-  const theme = { themeColors: new Set(themeColors) }
-  const files = globSync('{src/**/*.{css,svg},*.html,public/*.{webmanifest,svg}}', {
-    cwd: root
-  }).map((file) => file.replaceAll('\\', '/'))
-  assert.ok(files.includes('src/index.css') && files.includes('public/manifest.webmanifest'))
+  const files = servedFiles.filter((file) => SURFACE.test(file) || DATA.test(file))
+  for (const file of ['src/index.css', 'index.html', 'store.html', 'public/manifest.webmanifest']) {
+    assert.ok(files.includes(file), `${file} was not checked`)
+  }
   for (const file of files) {
-    const content = read(file).replace(/\/\*[\s\S]*?\*\//g, '')
-    // `prop: value` pairs of CSS: the only place where a color name is a color.
-    const names = file.endsWith('.css')
-      ? [...content.matchAll(/[\w-]+\s*:\s*([^;{}]+);/g)].flatMap(([, value]) =>
-          findStaticColors(value.replace(/#[0-9a-f]+|\w+\([^)]*\)/gi, ' '), { cssValue: true })
-        )
-      : []
-    const unauthorized = [...findStaticColors(content, theme), ...names].filter(
-      (color) => !canonical.has(color)
-    )
+    const unauthorized = findSurfaceColors(file, read(file), {
+      themeColors: new Set(themeColors)
+    }).filter((color) => !canonical.has(color))
     assert.deepEqual(unauthorized, staticSurfaceExceptions[file] ?? [], file)
   }
+})
+
+test('every file Vite serves or compiles is of a kind the lock can read', () => {
+  const unknown = servedFiles.filter(
+    (file) =>
+      /^(src|public)\//.test(file) &&
+      ![SURFACE, DATA, LINTED, WITHOUT_READABLE_COLORS].some((kind) => kind.test(file))
+  )
+  assert.deepEqual(unknown, [])
+})
+
+test('nothing else can feed colors to Tailwind or leave the scan', () => {
+  assert.doesNotMatch(read('src/index.css'), /@(?:plugin|config)\b|@source\s+inline|@import\s+url/)
+  assert.deepEqual(designLockConfigs[0].ignores, [
+    'src/**/*.test.{ts,tsx}',
+    'src/test/**',
+    'src/theme/colors.ts'
+  ])
 })
