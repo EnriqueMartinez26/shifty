@@ -125,7 +125,9 @@ scanning and operational density before decoration.
 - Motion is brief, communicates a change and respects `prefers-reduced-motion`.
 - Every new text and background pair of an enabled control meets WCAG AA (4.5:1
   for normal text), at **both** ends of a gradient and with its opacity applied.
-  Add the pair to `src/theme/colors.contrast.test.ts`.
+  Two approved tokens can still be an unreadable pair: `npm run design:lock` measures
+  the ones a component applies. Add a new shared pair to
+  `src/theme/colors.contrast.test.ts`.
 
 ### The only contrast exception
 
@@ -185,28 +187,55 @@ contrast failure by inventing a darker variant: that is what happened in Agenda
 
 ```sh
 cd frontend
-npm run design:lock                       # only the lock
-npm run check                             # format, lint, types and the lock
-npx jest src/theme/colors.contrast.test.ts  # contrast and React/Tailwind parity
+npm run design:lock                       # colors, palette and applied contrast
+npm run design:debt                       # this branch against its base (origin/main)
+npm run check                             # format, lint, types and design:lock
+npx jest src/theme/colors.contrast.test.ts  # shared pairs and React/Tailwind parity
 ```
 
 `npm run check` runs in the pre-commit hook and in the `standards` job of CI, and
-ESLint also marks the violation in the editor. The lock lives in `design-system/`:
+ESLint also marks a color in the editor. `design:debt` needs a base, so it runs in
+`standards` for every pull request. The lock lives in `design-system/`:
 
-- `static-color-rule.mjs` finds colors in TypeScript, JSX, inline SVG and Tailwind
-  classes. Comments, ids, anchors, tests and runtime values are not colors.
-- `approved-palette.mjs` records every approved token with its exact value. The lock
-  compares it with `colors.ts`, so a new token or variant also has to be written
-  there, in plain sight of the reviewer.
-- `design-lock.test.mjs` pins the brand ramp and the palette, checks that the rule rejects and
-  accepts what it should, scans `src` ignoring `eslint-disable`, and checks the
-  stylesheets, the HTML shells and the manifest.
-- `color-exceptions.mjs` lists the colors that predate the lock, by file, exact
-  value and exact count. It only shrinks. `data` is merchant data; `debt` is
-  migrated when the file is touched. Adding an entry follows section 8.
+| It fails when                                                | Files                                        |
+| ------------------------------------------------------------ | -------------------------------------------- |
+| a color is written in TypeScript, JSX, inline SVG or a class | `static-color-rule.mjs`, `value-sources.mjs` |
+| a color is written in CSS, SVG, HTML or JSON                 | `surface-colors.mjs`                         |
+| `colors.ts` gains or changes a token                         | `approved-palette.mjs`                       |
+| a component applies a text and background below 4.5:1        | `applied-contrast.mjs`                       |
+| this branch has more debt, or another palette, than its base | `check-debt.mjs`, `design-debt.mjs`          |
 
-What it does not see: a color assembled at runtime from pieces, a CSS color name in
-an `.svg` file, in a gradient with interpolated parts, or in a constant or property whose name does not say it is a color (`const x = 'tomato'`),
-raster images, and a wrong combination of valid tokens. And a file can always be
-edited: someone who changes `colors.ts` and `approved-palette.mjs` together passes the
-lock, so that pair in a diff means "ask for the owner's approval". Review covers those.
+### Known debt
+
+`color-exceptions.mjs` (colors by file, value and count) and `contrast-debt.mjs`
+(pairs by file, element, state, ratio and count) list what predates the lock. The
+counts are exact, so both only shrink: whoever removes a use lowers the number.
+
+- `data` is merchant data, such as the swatches of a service. `debt` is migrated
+  when the file is touched.
+- The pairs in `contrast-debt.mjs` are defects, not approved exceptions. The only
+  exception is the one in section 6, and it is not in that list.
+- Writing one more entry does not pass: `design:debt` runs the detectors over the
+  base of the pull request and only accepts what was already there. More than that
+  needs a new row in `docs/DECISIONES.md`, adopted by the product owner, that
+  cites `frontend/DESIGN.md`.
+- `eslint-disable`, ignoring a directory or calling a color dynamic is not a fix.
+
+### Who approves
+
+`.github/CODEOWNERS` asks for a code owner other than the author on the lock, the
+tokens and what can switch them off. That review is technical. It does not replace
+the decision of the product owner (section 8).
+
+### What it does not see
+
+- A color assembled at runtime from pieces, or a color name that reaches the style
+  from another file through a constant whose name does not say it is a color.
+- Contrast of a background that arrives by props from another file, of styles
+  changed by an event handler, of rules written in a stylesheet, or over an image.
+  Translucent backgrounds are measured over white.
+- Large text (3:1): everything is measured at 4.5:1. Borders and focus rings.
+- Raster images. The elements in `unreadablePairs` depend on a store or service
+  color and are reviewed by a person.
+- A pull request that weakens the lock itself. It is in the diff, and that is what
+  the code owner reviews.

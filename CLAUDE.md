@@ -1145,7 +1145,12 @@ Una instrucción en lenguaje natural no es una garantía.
   D-20261029-01). Un color, un token o una excepción nuevos los aprueba el dueño
   antes de implementarlos, nunca la IA. Lo exige `npm run design:lock`, dentro de
   `npm run check` (2026-12-26: la Agenda tenía un naranja propio y CI pasaba en
-  verde).
+  verde), que también mide el contraste del par texto y fondo que cada
+  componente aplica: dos tokens válidos pueden ser ilegibles juntos. En cada PR
+  `npm run design:debt` compara colores, pares y paleta con la base; sumar una
+  entrada a `color-exceptions.mjs` o `contrast-debt.mjs` no lo pone en verde.
+  La revisión de `CODEOWNERS` es técnica y no reemplaza la decisión del dueño.
+  Alcance y límites en `frontend/DESIGN.md` §9.
 
 ### Tamaño y forma
 

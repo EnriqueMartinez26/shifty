@@ -210,6 +210,48 @@ test('every file Vite serves or compiles is of a kind the lock can read', () => 
   assert.deepEqual(unknown, [])
 })
 
+test('what can switch the lock off has code owners, in the rule that wins', () => {
+  const rules = read('../.github/CODEOWNERS')
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('/') || line.startsWith('*'))
+    .map((line) => line.split(/\s+/).filter(Boolean))
+  for (const file of [
+    '/.githooks/pre-commit',
+    '/.github/CODEOWNERS',
+    '/.github/workflows/quality.yml',
+    '/CLAUDE.md',
+    '/docs/DECISIONES.md',
+    '/frontend/DESIGN.md',
+    '/frontend/design-system/approved-palette.mjs',
+    '/frontend/eslint.config.mjs',
+    '/frontend/jest.config.js',
+    '/frontend/package.json',
+    '/frontend/src/index.css',
+    '/frontend/src/theme/colors.contrast.test.ts',
+    '/frontend/src/theme/colors.ts'
+  ]) {
+    // The last rule that matches wins (GitHub), so a later one could take them out.
+    const [, ...owners] =
+      rules.findLast(([path]) =>
+        path.endsWith('/') ? file.startsWith(path) : path === file || path.startsWith('*')
+      ) ?? []
+    assert.deepEqual(owners, ['@mateoscns', '@EnriqueMartinez26'], file)
+  }
+})
+
+test('CI runs the lock and compares its debt with the base of the pull request', () => {
+  const workflow = read('../.github/workflows/quality.yml')
+  const standards = /\n {2}standards:\r?\n[\s\S]*?(?=\n {2}[\w-]+:\r?\n)/.exec(workflow)[0]
+  assert.match(standards, /run: npm run check\r?\n/)
+  assert.match(standards, /DESIGN_BASE_SHA="\$\(git rev-parse HEAD\^1\)" npm run design:debt/)
+  assert.doesNotMatch(standards, /continue-on-error|\|\| true/)
+  assert.doesNotMatch(workflow, /pull_request_target/)
+  const { scripts } = JSON.parse(read('package.json'))
+  assert.match(scripts.check, /&& npm run design:lock$/)
+  assert.equal(scripts['design:lock'], 'node --test "design-system/*.test.mjs"')
+  assert.equal(scripts['design:debt'], 'node design-system/check-debt.mjs')
+})
+
 test('nothing else can feed colors to Tailwind or leave the scan', () => {
   assert.doesNotMatch(read('src/index.css'), /@(?:plugin|config)\b|@source\s+inline|@import\s+url/)
   assert.deepEqual(designLockConfigs[0].ignores, [

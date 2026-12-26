@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+
+import { findLowContrast } from './applied-contrast.mjs'
+
+// A color can be a valid token and still be unreadable where it is applied.
+
+const read = (path) => readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')
+const stylesheet = read('index.css')
+const analyze = (code, extra = {}) =>
+  findLowContrast(
+    new Map([
+      ['theme/colors.ts', read('theme/colors.ts')],
+      ...Object.entries(extra),
+      [
+        'a.tsx',
+        `import { buttonStyles2000s, colors2000s, orangeCtaGradient } from './theme/colors'\n${code}`
+      ]
+    ]),
+    stylesheet
+  )
+const lowIn = (code, extra) =>
+  analyze(code, extra)
+    .low.filter(({ file }) => file === 'a.tsx')
+    .map(({ pair }) => pair)
+
+const WHITE_ON_WARNING = '#ffffff on #eab308 = 1.92'
+
+for (const [name, code, expected, extra] of [
+  [
+    'two tokens in a style',
+    `const A = () => <button style={{ background: colors2000s.status.warning.light, color: colors2000s.surface.white }}>x</button>`,
+    [`<button> ${WHITE_ON_WARNING}`]
+  ],
+  [
+    'two tokens through a constant',
+    `const s = { background: colors2000s.status.warning.light, color: colors2000s.surface.white }; const A = () => <p style={s}>x</p>`,
+    [`style object ${WHITE_ON_WARNING}`, `<p> ${WHITE_ON_WARNING}`]
+  ],
+  [
+    'two tokens of another file',
+    `import { s } from './styles'; const A = () => <p style={s}>x</p>`,
+    [`<p> ${WHITE_ON_WARNING}`],
+    {
+      'styles.ts': `import { colors2000s as c } from './theme/colors'; export const s = { background: c.status.warning.light, color: c.surface.white }`
+    }
+  ],
+  [
+    'an override of a shared button style',
+    `const A = () => <button style={{ ...buttonStyles2000s.default, color: colors2000s.status.warning.light }}>x</button>`,
+    ['<button> #eab308 on #f5f5f5>#ebebeb = 1.61']
+  ],
+  [
+    'one branch of a conditional',
+    `const A = ({ on }) => <p style={{ background: on ? colors2000s.status.warning.light : colors2000s.text.primary, color: colors2000s.surface.white }}>x</p>`,
+    [`<p> ${WHITE_ON_WARNING}`]
+  ],
+  [
+    'theme classes',
+    `const A = () => <p className="p-2 bg-white text-gray-400">x</p>`,
+    ['<p> #99a1af on #ffffff = 2.60']
+  ],
+  [
+    'a hover state',
+    `const A = () => <p className="bg-white text-foreground hover:text-gray-400">x</p>`,
+    ['<p>:hover #99a1af on #ffffff = 2.60']
+  ],
+  [
+    'the brand pair with less opacity',
+    `const A = () => <p style={{ ...buttonStyles2000s.selected, opacity: 0.8 }}>x</p>`,
+    ['<p> #ffffff on #ff8c42>#e67e22 at 0.8 = 1.96']
+  ],
+  [
+    'only one end of the brand ramp as a flat fill',
+    `const A = () => <p style={{ background: colors2000s.orange.light, color: colors2000s.surface.white }}>x</p>`,
+    ['<p> #ffffff on #ff8c42 = 2.31']
+  ],
+  [
+    'text over the background of its container',
+    `const A = () => <div style={{ background: orangeCtaGradient }}><p style={{ color: colors2000s.text.primary }}>x</p></div>`,
+    ['<p> #404040 on #ff8c42>#e67e22 = 3.64']
+  ]
+]) {
+  test(`rejects ${name}`, () => {
+    assert.deepEqual(lowIn(code, extra), expected)
+  })
+}
+
+for (const [name, code] of [
+  ['the approved pair', `const A = () => <button style={buttonStyles2000s.selected}>x</button>`],
+  [
+    'the approved pair by class',
+    `const A = () => <i className="text-white" style={{ background: orangeCtaGradient }}>x</i>`
+  ],
+  [
+    'selected and unselected, each with its own text',
+    `const A = ({ on }) => <button style={{ background: on ? orangeCtaGradient : colors2000s.surface.white, color: on ? colors2000s.surface.white : colors2000s.text.primary }}>x</button>`
+  ],
+  [
+    'a state computed in a constant',
+    `const A = ({ day, today }) => { const on = day !== null && day.id === today; return <button style={{ background: on ? orangeCtaGradient : colors2000s.surface.white, color: on ? colors2000s.surface.white : colors2000s.text.primary }}>x</button> }`
+  ],
+  [
+    'shared styles by state',
+    `const A = ({ on }) => <button style={on ? buttonStyles2000s.selected : buttonStyles2000s.default}>x</button>`
+  ],
+  [
+    'every state of an appointment',
+    `const A = ({ s }) => { const t = colors2000s.appointmentStatus[s]; return <p style={{ background: t.background, color: t.text }}>x</p> }`
+  ],
+  [
+    'a size that shares the text- prefix',
+    `const A = () => <p className="bg-white text-sm text-[10px]">x</p>`
+  ]
+]) {
+  test(`accepts ${name}`, () => {
+    assert.deepEqual(lowIn(code), [])
+    assert.deepEqual(analyze(code).unreadable, [])
+  })
+}
+
+test('a color only known at runtime is reported as unreadable, not as correct', () => {
+  const code = `const A = ({ service }) => <p style={{ background: service.color, color: colors2000s.surface.white }}>x</p>`
+  assert.deepEqual(lowIn(code), [])
+  assert.deepEqual(analyze(code).unreadable, [{ file: 'a.tsx', line: 2, pair: '<p>' }])
+})
