@@ -1149,7 +1149,7 @@ Una instrucción en lenguaje natural no es una garantía.
   componente aplica: dos tokens válidos pueden ser ilegibles juntos. En cada PR
   `npm run design:debt` compara colores, pares y paleta con la base; sumar una
   entrada a `color-exceptions.mjs` o `contrast-debt.mjs` no lo pone en verde.
-  La revisión de `CODEOWNERS` es técnica y no reemplaza la decisión del dueño.
+  La revisión de `CODEOWNERS` es técnica y no reemplaza esa aprobación.
   Alcance y límites en `frontend/DESIGN.md` §9.
 
 ### Tamaño y forma

@@ -21,7 +21,7 @@ const parseToken = (token) => {
 export const statesOf = (classes) => {
   const states = new Set(['base', ...classes.split(/\s+/).map((token) => parseToken(token).state)])
   // WCAG 1.4.3 does not apply to disabled controls.
-  return [...states].filter((state) => !/(^|[:-])disabled(:|$)/.test(state))
+  return [...states].filter((state) => !/(^|:)(group-|peer-|aria-)?disabled(:|$)/.test(state))
 }
 
 /** Reads colors of Tailwind classes and `var()` with the theme of `stylesheet` (index.css). */

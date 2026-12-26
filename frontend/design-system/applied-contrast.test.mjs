@@ -97,6 +97,11 @@ for (const [name, code, expected, extra] of [
     ['<p> #ffffff on #ffa368>#eb984e at 0.8 = 1.96']
   ],
   [
+    'a color for the enabled state only',
+    `const A = () => <button className="bg-white not-disabled:text-primary">x</button>`,
+    ['<button>:not-disabled #ff8c42 on #ffffff = 2.31']
+  ],
+  [
     'only one end of the brand ramp as a flat fill',
     `const A = () => <p style={{ background: colors2000s.orange.light, color: colors2000s.surface.white }}>x</p>`,
     ['<p> #ffffff on #ff8c42 = 2.31']
