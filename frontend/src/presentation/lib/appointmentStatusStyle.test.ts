@@ -2,9 +2,9 @@ import { statusStyle } from './appointmentStatusStyle'
 
 describe('statusStyle', () => {
   it('uses the requested whole-card colors for confirmed, pending and cancelled bookings', () => {
-    expect(statusStyle('confirmed').background).toBe('#DCF5E1')
-    expect(statusStyle('pending').background).toBe('#FFE6C7')
-    expect(statusStyle('cancelled').background).toBe('#FFDADA')
+    expect(statusStyle('confirmed').background).toBe('#dcf5e1')
+    expect(statusStyle('pending').background).toBe('#ffe6c7')
+    expect(statusStyle('cancelled').background).toBe('#ffdada')
   })
 
   it('keeps other known states distinct and does not map unknown states to confirmed', () => {
@@ -23,8 +23,8 @@ describe('statusStyle', () => {
 
   it('keeps the fallback neutral for unknown states', () => {
     expect(statusStyle('unknown')).toEqual({
-      accent: '#67727D',
-      background: '#F1F3F5',
+      accent: '#67727d',
+      background: '#f1f3f5',
       text: '#303943'
     })
   })

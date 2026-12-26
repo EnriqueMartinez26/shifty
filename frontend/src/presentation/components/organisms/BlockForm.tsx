@@ -6,7 +6,6 @@ import type { BlockTemplate } from '@application/services/AppointmentBlocksServi
 
 import { buttonStyles2000s, colors2000s } from '../../../theme/colors'
 import { MAX_BLOCK_OCCURRENCES, type BlockRecurrence } from '../../lib/blockRecurrence'
-import { agendaOrangeSelectionStyle } from '../../lib/calendarStyles'
 import { create2000sPanelStyle } from '../../lib/surfaceStyles'
 
 export interface BlockFormState {
@@ -258,15 +257,15 @@ export const BlockForm: React.FC<BlockFormProps> = (props) => {
           onClick={props.onSave}
           disabled={!canSave}
           title={props.readOnlyReason ?? undefined}
-          className="min-h-12 px-4 py-3 rounded-2xl text-xs font-black uppercase tracking-widest disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
-          style={agendaOrangeSelectionStyle}
+          className="min-h-12 px-4 py-3 rounded-2xl text-xs font-black uppercase tracking-widest disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
+          style={buttonStyles2000s.selected}
         >
           {isEditing ? 'Actualizar bloqueo' : 'Guardar bloqueo'}
         </button>
         <button
           type="button"
           onClick={props.onReset}
-          className="min-h-12 px-4 py-3 text-xs font-black uppercase tracking-widest focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
+          className="min-h-12 px-4 py-3 text-xs font-black uppercase tracking-widest focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
           style={buttonStyles2000s.default}
         >
           Limpiar

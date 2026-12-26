@@ -28,8 +28,9 @@
     "format": "prettier --write .",
     "format:fix": "prettier --write .",
     "format:check": "prettier --check .",
-    "check": "npm run format:check && npm run lint:strict && npm run typecheck && npm run dead-code && npm run test:csp",
+    "check": "npm run format:check && npm run lint:strict && npm run typecheck && npm run dead-code && npm run test:csp && npm run design:lock",
     "test:csp": "node --test configure-analytics-csp.test.mjs",
+    "design:lock": "node --test design-system/design-lock.test.mjs",
     "e2e": "node e2e/run-isolated.mjs",
     "e2e:isolated": "node e2e/run-isolated.mjs"
   },

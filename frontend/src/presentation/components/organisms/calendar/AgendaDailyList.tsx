@@ -50,7 +50,7 @@ export const AgendaDailyList: React.FC<AgendaDailyListProps> = ({
           id="agenda-daily-heading"
           tabIndex={-1}
           data-agenda-detail-focus-heading=""
-          className="break-words text-xl font-black focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020] sm:text-2xl"
+          className="break-words text-xl font-black focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)] sm:text-2xl"
           style={{ color: colors2000s.text.primary }}
         >
           {dateLabel}
@@ -99,7 +99,7 @@ export const AgendaDailyList: React.FC<AgendaDailyListProps> = ({
         >
           <summary
             data-agenda-detail-focus-fallback=""
-            className="min-h-12 cursor-pointer py-3 text-base font-black focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
+            className="min-h-12 cursor-pointer py-3 text-base font-black focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
             style={{ color: colors2000s.text.primary }}
           >
             Atendidos ({attendedEvents.length})

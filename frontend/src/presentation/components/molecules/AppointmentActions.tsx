@@ -120,7 +120,7 @@ export const AppointmentActions: React.FC<AppointmentActionsProps> = ({
               onAction(action)
             }}
             disabled={busy || blockedReason !== null}
-            className={`inline-flex items-center justify-center gap-1 rounded-lg bg-white px-2 py-1 text-[9px] font-black uppercase tracking-widest border disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020] ${TAP_TARGET} ${compact ? COMPACT_ON_DESKTOP : ''} ${spec.tone}`}
+            className={`inline-flex items-center justify-center gap-1 rounded-lg bg-white px-2 py-1 text-[9px] font-black uppercase tracking-widest border disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)] ${TAP_TARGET} ${compact ? COMPACT_ON_DESKTOP : ''} ${spec.tone}`}
           >
             {spec.icon}
             {compact ? null : spec.label}

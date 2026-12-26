@@ -3,9 +3,9 @@ import React from 'react'
 import { addDays, format } from 'date-fns'
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, Plus } from 'lucide-react'
 
-import { buttonStyles2000s, colors2000s } from '../../../../theme/colors'
+import { buttonStyles2000s, colors2000s, orangeCtaGradient } from '../../../../theme/colors'
 import { dateFromAgendaKey, formatAgendaDateLabel } from '../../../lib/agendaDate'
-import { agendaOrangeSelectionStyle, fieldStyle, panelStyle } from '../../../lib/calendarStyles'
+import { fieldStyle, panelStyle } from '../../../lib/calendarStyles'
 
 export type CalendarView = 'daily' | 'day' | 'week' | 'month' | 'list'
 
@@ -70,7 +70,7 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
       <div
         className="w-12 h-12 rounded-[6px] text-white flex items-center justify-center flex-shrink-0"
         style={{
-          background: agendaOrangeSelectionStyle.background,
+          background: orangeCtaGradient,
           boxShadow: `${colors2000s.shadows.insetLight}, ${colors2000s.shadows.outer}`
         }}
       >
@@ -80,7 +80,7 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
         <h2
           tabIndex={-1}
           data-agenda-detail-focus-toolbar=""
-          className="text-2xl font-black uppercase tracking-tight leading-none mb-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
+          className="text-2xl font-black uppercase tracking-tight leading-none mb-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
           style={{ color: colors2000s.text.primary }}
         >
           Agenda
@@ -101,7 +101,7 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
         type="button"
         onClick={onPrev}
         aria-label="Anterior"
-        className="min-h-12 min-w-12 flex items-center justify-center transition-all active:scale-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
+        className="min-h-12 min-w-12 flex items-center justify-center transition-all active:scale-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
         style={buttonStyles2000s.default}
       >
         <ChevronLeft size={20} className="text-gray-600" />
@@ -124,7 +124,7 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
         type="button"
         onClick={onNext}
         aria-label="Siguiente"
-        className="min-h-12 min-w-12 flex items-center justify-center transition-all active:scale-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
+        className="min-h-12 min-w-12 flex items-center justify-center transition-all active:scale-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
         style={buttonStyles2000s.default}
       >
         <ChevronRight size={20} className="text-gray-600" />
@@ -140,10 +140,10 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
         type="button"
         onClick={onToday}
         aria-pressed={format(selectedDate, 'yyyy-MM-dd') === todayKey}
-        className="min-h-12 min-w-12 px-4 py-2 text-sm font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
+        className="min-h-12 min-w-12 px-4 py-2 text-sm font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
         style={
           format(selectedDate, 'yyyy-MM-dd') === todayKey
-            ? agendaOrangeSelectionStyle
+            ? buttonStyles2000s.selected
             : buttonStyles2000s.default
         }
       >
@@ -153,10 +153,10 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
         type="button"
         onClick={onTomorrow}
         aria-pressed={format(selectedDate, 'yyyy-MM-dd') === nextAgendaKey(todayKey)}
-        className="min-h-12 min-w-12 px-4 py-2 text-sm font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
+        className="min-h-12 min-w-12 px-4 py-2 text-sm font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
         style={
           format(selectedDate, 'yyyy-MM-dd') === nextAgendaKey(todayKey)
-            ? agendaOrangeSelectionStyle
+            ? buttonStyles2000s.selected
             : buttonStyles2000s.default
         }
       >
@@ -172,7 +172,7 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
           type="date"
           value={format(selectedDate, 'yyyy-MM-dd')}
           onChange={(event) => onDateChange(event.target.value)}
-          className="min-h-12 min-w-0 rounded px-2 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
+          className="min-h-12 min-w-0 rounded px-2 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
           style={{ color: colors2000s.text.primary, background: 'white' }}
         />
       </label>
@@ -186,8 +186,8 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
               type="button"
               onClick={() => onViewChange('daily')}
               aria-pressed={view === 'daily'}
-              className="min-h-12 px-3 py-2 text-sm font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
-              style={view === 'daily' ? agendaOrangeSelectionStyle : buttonStyles2000s.default}
+              className="min-h-12 px-3 py-2 text-sm font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
+              style={view === 'daily' ? buttonStyles2000s.selected : buttonStyles2000s.default}
             >
               Agenda del día
             </button>
@@ -195,8 +195,8 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
               type="button"
               onClick={() => onViewChange('list')}
               aria-pressed={view === 'list'}
-              className="min-h-12 px-3 py-2 text-sm font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
-              style={view === 'list' ? agendaOrangeSelectionStyle : buttonStyles2000s.default}
+              className="min-h-12 px-3 py-2 text-sm font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
+              style={view === 'list' ? buttonStyles2000s.selected : buttonStyles2000s.default}
             >
               Lista
             </button>
@@ -205,7 +205,7 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
             aria-label="Vista de agenda"
             value={view}
             onChange={(event) => onViewChange(event.target.value as CalendarView)}
-            className="min-h-12 w-full px-3 text-sm font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
+            className="min-h-12 w-full px-3 text-sm font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
             style={buttonStyles2000s.default}
           >
             {(Object.keys(VIEW_LABELS) as CalendarView[]).map((viewKey) => (
@@ -227,7 +227,7 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
                 <button
                   type="button"
                   onClick={onToggleMobileRange}
-                  className="min-h-12 px-3 py-2 rounded-md text-xs font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
+                  className="min-h-12 px-3 py-2 rounded-md text-xs font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
                   style={buttonStyles2000s.default}
                 >
                   {mobileSingleDay ? 'Ver 14 días' : 'Ver solo este día'}
@@ -249,8 +249,8 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
               type="button"
               onClick={() => onViewChange(viewKey)}
               aria-pressed={view === viewKey}
-              className="min-h-12 px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
-              style={view === viewKey ? agendaOrangeSelectionStyle : buttonStyles2000s.default}
+              className="min-h-12 px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
+              style={view === viewKey ? buttonStyles2000s.selected : buttonStyles2000s.default}
             >
               {VIEW_LABELS[viewKey]}
             </button>
@@ -262,8 +262,8 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
         onClick={onNewAppointment}
         disabled={readOnlyReason !== null}
         title={readOnlyReason ?? undefined}
-        className="min-h-12 px-6 py-4 rounded-xl flex items-center gap-2 font-black uppercase tracking-widest text-xs disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
-        style={agendaOrangeSelectionStyle}
+        className="min-h-12 px-6 py-4 rounded-xl flex items-center gap-2 font-black uppercase tracking-widest text-xs disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
+        style={buttonStyles2000s.selected}
       >
         <Plus size={18} /> Nuevo turno
       </button>

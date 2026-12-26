@@ -4,6 +4,7 @@ import { ConflictError } from '@shared/errors'
 import { argentinaLocalToUtcIso } from '@shared/utils/argentinaTime'
 
 import { NewAppointmentModal } from './NewAppointmentModal'
+import { orangeCtaGradient } from '../../../theme/colors'
 
 const mockCrearTurno = jest.fn()
 
@@ -132,6 +133,13 @@ describe('NewAppointmentModal', () => {
     expect(alerta).toHaveTextContent('El profesional no atiende en ese horario. Elegí otro.')
     expect(scrollIntoView).toHaveBeenCalled()
     expect(alerta).toHaveFocus()
+  })
+
+  it('Crear Turno usa el naranja canonico del panel', () => {
+    render(<NewAppointmentModal onClose={jest.fn()} />)
+    expect(screen.getByRole('button', { name: 'Crear Turno' }).style.background).toBe(
+      orangeCtaGradient
+    )
   })
 
   it('el profesional no elige profesional: el backend le asigna su agenda', () => {

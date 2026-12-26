@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 
 import { AgendaToolbar } from './AgendaToolbar'
+import { buttonStyles2000s, orangeCtaGradient } from '../../../../theme/colors'
 
 type View = 'daily' | 'day' | 'week' | 'month' | 'list'
 
@@ -123,33 +124,33 @@ describe('AgendaToolbar', () => {
   })
 })
 
-describe('AgendaToolbar: selected orange controls', () => {
-  it('keeps white text on the darker local orange surface', () => {
-    renderToolbar({ view: 'daily' })
-    const today = screen.getByRole('button', { name: 'Hoy' })
-    expect(today.style.background).toContain('#BC4B09')
-    expect(today.style.color).toBe('rgb(255, 255, 255)')
-    const selected = screen.getByRole('button', { name: 'Agenda del día' })
-    expect(selected.style.background).toContain('#BC4B09')
-    expect(selected.style.color).toBe('rgb(255, 255, 255)')
+// 2026-12-26: la Agenda pintaba sus botones con un naranja propio (#BC4B09 a
+// #A53C06, #386) y dejaba de parecerse al resto del panel. Usa el estilo
+// canonico; el contraste del par aprobado lo mide colors.contrast.test.ts.
+describe('AgendaToolbar: controles naranjas canonicos', () => {
+  // El navegador normaliza los valores: se compara contra un boton pintado con
+  // el estilo canonico, no contra el texto del token.
+  const canonical = document.createElement('button')
+  Object.assign(canonical.style, buttonStyles2000s.selected)
+
+  const expectCanonicalSelection = (button: HTMLElement) => {
+    expect(button.style.background).toBe(orangeCtaGradient)
+    expect(button.style.border).toBe(canonical.style.border)
+    expect(button.style.color).toBe(canonical.style.color)
+    expect(button.style.boxShadow).toBe(canonical.style.boxShadow)
+  }
+
+  it.each([
+    ['escritorio', false, ['Hoy', 'Agenda del día', 'Nuevo turno']],
+    ['movil', true, ['Hoy', 'Agenda del día', 'Nuevo turno']]
+  ] as const)('usa buttonStyles2000s.selected en %s', (_name, mobile, names) => {
+    renderToolbar({ view: 'daily', mobile })
+    for (const name of names) expectCanonicalSelection(screen.getByRole('button', { name }))
   })
 
-  it('keeps every gradient stop above 4.5:1 contrast against white', () => {
-    renderToolbar({ view: 'daily' })
-    const selected = screen.getByRole('button', { name: 'Hoy' })
-    const stops = Array.from(selected.style.background.matchAll(/#[0-9a-f]{6}/gi), ([hex]) => hex)
-    const luminance = (hex: string) => {
-      const channels = [1, 3, 5].map((offset) => parseInt(hex.slice(offset, offset + 2), 16) / 255)
-      const linear = channels.map((channel) =>
-        channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
-      )
-      return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!
-    }
-
-    expect(stops).toHaveLength(2)
-    for (const stop of stops) {
-      expect(1.05 / (luminance(stop) + 0.05)).toBeGreaterThanOrEqual(4.5)
-    }
+  it('usa el mismo estilo en la vista Lista de telefono', () => {
+    renderToolbar({ view: 'list', mobile: true })
+    expectCanonicalSelection(screen.getByRole('button', { name: 'Lista' }))
   })
 })
 
@@ -169,7 +170,7 @@ describe('AgendaToolbar: Mañana elegido', () => {
 
     const tomorrow = screen.getByRole('button', { name: 'Mañana' })
     expect(tomorrow).toHaveAttribute('aria-pressed', 'true')
-    expect(tomorrow.style.background).toContain('#BC4B09')
+    expect(tomorrow.style.background).toBe(orangeCtaGradient)
     expect(screen.getByRole('button', { name: 'Hoy' })).toHaveAttribute('aria-pressed', 'false')
   })
 })

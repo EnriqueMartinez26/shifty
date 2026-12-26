@@ -1,4 +1,4 @@
-import { buttonStyles2000s, colors2000s } from './colors'
+import { buttonStyles2000s, colors2000s, orangeCtaGradient } from './colors'
 
 declare const __dirname: string
 
@@ -85,6 +85,32 @@ const statusPairs = (['success', 'danger', 'warning', 'info'] as const).flatMap(
   ]
 })
 
+// Tarjetas de turno de la Agenda: el texto va sobre el fondo del estado.
+const appointmentStatusPairs = Object.entries(colors2000s.appointmentStatus).map(
+  ([status, { text, background }]) =>
+    [
+      `appointmentStatus.${status}.text`,
+      text,
+      `appointmentStatus.${status}.background`,
+      background
+    ] as const
+)
+
+/**
+ * La UNICA excepcion de contraste (D-20261029-01, docs/ACCESSIBILITY_EXCEPTIONS.md):
+ * texto blanco sobre la rampa de marca, en controles de accion y seleccion de
+ * Shifty. No cumple AA y no se declara que cumpla. No se agrega otra entrada para
+ * poner en verde un par nuevo: eso lo aprueba el dueño del producto (DESIGN.md).
+ */
+const APPROVED_EXCEPTION = {
+  text: '#ffffff',
+  background: 'linear-gradient(180deg, #ff8c42 0%, #e67e22 100%)',
+  ratios: [2.31, 2.85]
+} as const
+
+const gradientStops = (background: string): string[] =>
+  [...background.matchAll(/#[0-9a-f]{6}/gi)].map(([hex]) => hex)
+
 // Los avatares azules de admin, recurso y agenda llevan iniciales blancas.
 // Usan los extremos oscuros del degradado; `status.info.light` no alcanza AA.
 const infoAvatarPairs = [
@@ -104,12 +130,63 @@ describe('contraste de los tokens de texto (WCAG 2.1 AA)', () => {
     expect(() => luminance('#fff')).toThrow()
   })
 
-  it.each([...lightPairs, ...statusPairs, ...infoAvatarPairs])(
+  it.each([...lightPairs, ...statusPairs, ...appointmentStatusPairs, ...infoAvatarPairs])(
     '%s (%s) sobre %s (%s) llega a 4.5:1',
     (_text, fg, _surface, bg) => {
       expect(contrast(fg, bg)).toBeGreaterThanOrEqual(AA_NORMAL)
     }
   )
+
+  // Recorre TODOS los estilos: una variante nueva en buttonStyles2000s se mide
+  // sola, en los dos extremos de su degradado.
+  it('todo boton habilitado cumple AA en cada extremo, salvo la excepcion exacta', () => {
+    const exceptions = Object.entries(buttonStyles2000s).flatMap(([name, style]) => {
+      if (name === 'disabled') return []
+      const stops = gradientStops(style.background)
+      expect(stops).toHaveLength(2)
+      const ratios = stops.map((stop) => contrast(style.color, stop))
+      if (ratios.every((ratio) => ratio >= AA_NORMAL)) return []
+      return [
+        {
+          name,
+          text: style.color,
+          background: style.background,
+          ratios: ratios.map((ratio) => Number(ratio.toFixed(2)))
+        }
+      ]
+    })
+    expect(exceptions).toEqual([{ name: 'selected', ...APPROVED_EXCEPTION }])
+    expect(orangeCtaGradient).toBe(APPROVED_EXCEPTION.background)
+  })
+
+  it('el borde de cada estado de turno se distingue del blanco (3:1)', () => {
+    for (const { accent } of Object.values(colors2000s.appointmentStatus)) {
+      expect(contrast(accent, colors2000s.surface.white)).toBeGreaterThanOrEqual(AA_LARGE)
+    }
+  })
+
+  // Un grupo de tokens nuevo tiene que declarar sus pares en este archivo.
+  it('no hay grupos de tokens sin revisar aca', () => {
+    expect(Object.keys(colors2000s).sort()).toEqual([
+      'appointmentStatus',
+      'bg',
+      'border',
+      'orange',
+      'shadows',
+      'states',
+      'status',
+      'surface',
+      'text'
+    ])
+    expect(Object.keys(colors2000s.orange).sort()).toEqual([
+      'accent',
+      'cta',
+      'ctaEnd',
+      'dark',
+      'heading',
+      'light'
+    ])
+  })
 
   it('mantiene contraste AA para títulos grandes sobre el fondo de página', () => {
     expect(contrast(colors2000s.orange.heading, colors2000s.bg.primary)).toBeGreaterThanOrEqual(
@@ -137,36 +214,38 @@ describe('contraste de los tokens de texto (WCAG 2.1 AA)', () => {
     expect(buttonStyles2000s.selected).not.toHaveProperty('paintOrder')
   })
 
-  it('mantiene el tema activo de Tailwind alineado con los tokens canónicos', () => {
+  // Se comparan las dos listas enteras: un `--color-*` nuevo en index.css, o uno
+  // que cambie de un solo lado, falla aunque nadie lo agregue aca.
+  it('el tema de Tailwind es exactamente el de los tokens canónicos', () => {
     const activeTheme = readFileSync(resolve(__dirname, '../index.css'), 'utf8')
-    const tailwindToken = (name: string) => {
-      const value = new RegExp(`--color-${name}:\\s*(#[0-9a-f]{6})`, 'i').exec(activeTheme)?.[1]
-      if (!value) throw new Error(`No se encontró --color-${name} en src/index.css`)
-      return value.toLowerCase()
-    }
+    const tailwindTheme = Object.fromEntries(
+      [...activeTheme.matchAll(/--color-([\w-]+):\s*([^;]+);/g)].map((match) => [
+        match[1],
+        match[2]?.trim().toLowerCase()
+      ])
+    )
 
-    expect(tailwindToken('primary')).toBe(colors2000s.orange.light)
-    expect(tailwindToken('primary-foreground')).toBe(colors2000s.text.onOrangeSelection)
-    expect(tailwindToken('background')).toBe(colors2000s.bg.primary)
-    expect(tailwindToken('background-end')).toBe(colors2000s.bg.secondary)
-    expect(tailwindToken('foreground')).toBe(colors2000s.text.primary)
-    expect(tailwindToken('card-foreground')).toBe(colors2000s.text.primary)
-    expect(tailwindToken('card')).toBe(colors2000s.surface.white)
-    expect(tailwindToken('brand-light')).toBe(colors2000s.orange.light)
-    expect(tailwindToken('brand')).toBe(colors2000s.orange.dark)
-    expect(tailwindToken('brand-accent')).toBe(colors2000s.orange.accent)
-    expect(tailwindToken('surface')).toBe(colors2000s.bg.button)
-    expect(tailwindToken('surface-subtle')).toBe(colors2000s.bg.buttonBottom)
-    expect(tailwindToken('success')).toBe(colors2000s.status.success.text)
-    expect(tailwindToken('success-background')).toBe(colors2000s.status.success.bg)
-    expect(tailwindToken('warning')).toBe(colors2000s.status.warning.text)
-    expect(tailwindToken('warning-background')).toBe(colors2000s.status.warning.bg)
-    expect(tailwindToken('danger')).toBe(colors2000s.status.danger.text)
-    expect(tailwindToken('danger-background')).toBe(colors2000s.status.danger.bg)
-    expect(tailwindToken('info')).toBe(colors2000s.status.info.text)
-    expect(tailwindToken('info-background')).toBe(colors2000s.status.info.bg)
-
-    const legacyAliases: Record<string, string> = {
+    expect(tailwindTheme).toEqual({
+      primary: colors2000s.orange.light,
+      'primary-foreground': colors2000s.text.onOrangeSelection,
+      background: colors2000s.bg.primary,
+      'background-end': colors2000s.bg.secondary,
+      foreground: colors2000s.text.primary,
+      'card-foreground': colors2000s.text.primary,
+      card: colors2000s.surface.white,
+      'brand-light': colors2000s.orange.light,
+      brand: colors2000s.orange.dark,
+      'brand-accent': colors2000s.orange.accent,
+      surface: colors2000s.bg.button,
+      'surface-subtle': colors2000s.bg.buttonBottom,
+      success: colors2000s.status.success.text,
+      'success-background': colors2000s.status.success.bg,
+      warning: colors2000s.status.warning.text,
+      'warning-background': colors2000s.status.warning.bg,
+      danger: colors2000s.status.danger.text,
+      'danger-background': colors2000s.status.danger.bg,
+      info: colors2000s.status.info.text,
+      'info-background': colors2000s.status.info.bg,
       'orange-400': colors2000s.orange.accent,
       'orange-500': colors2000s.orange.accent,
       'orange-600': colors2000s.orange.accent,
@@ -189,12 +268,8 @@ describe('contraste de los tokens de texto (WCAG 2.1 AA)', () => {
       'amber-800': colors2000s.status.warning.text,
       'amber-900': colors2000s.status.warning.text,
       'blue-500': colors2000s.status.info.text
-    }
-    for (const [utility, color] of Object.entries(legacyAliases)) {
-      expect(tailwindToken(utility)).toBe(color)
-    }
-
-    expect(contrast(tailwindToken('primary-foreground'), tailwindToken('primary'))).toBeCloseTo(
+    })
+    expect(contrast(colors2000s.text.onOrangeSelection, colors2000s.orange.light)).toBeCloseTo(
       2.31,
       2
     )

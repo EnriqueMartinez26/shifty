@@ -217,7 +217,7 @@ export const AgendaEventPill: React.FC<AgendaEventPillProps> = ({
             <button
               type="button"
               onClick={() => onViewDetails(event)}
-              className={`min-h-12 py-2 font-black focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020] ${compact ? 'px-2 text-xs' : 'px-4 text-sm'}`}
+              className={`min-h-12 py-2 font-black focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)] ${compact ? 'px-2 text-xs' : 'px-4 text-sm'}`}
               style={buttonStyles2000s.default}
             >
               Ver turno

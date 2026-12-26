@@ -76,7 +76,7 @@ describe('BookingStepService', () => {
     render(<BookingStepService storePublicId="store-1" selectedId="corte" onSelect={jest.fn()} />)
 
     // Sin color elegido, el portal conserva el naranja Shifty y el interior
-    // blanco solicitado; el contorno fino completa el contraste AA.
+    // blanco solicitado: excepcion documentada (D-20261029-01), por debajo de AA.
     const title = screen.getByText('Corte')
     expect(title.style.color).toBe(`var(--brand-on-fill, ${DEFAULT_BRAND_THEME.onFill})`)
     expect(contrastRatio(DEFAULT_BRAND_THEME.onFill, DEFAULT_BRAND_THEME.fill)).toBeCloseTo(2.31, 2)
