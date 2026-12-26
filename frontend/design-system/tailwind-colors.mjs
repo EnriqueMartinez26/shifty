@@ -59,7 +59,8 @@ export const createTheme = (stylesheet) => {
       : parseColor(theme[name] ?? name)
     if (color === null) return isArbitrary ? null : undefined
     if (!alpha) return color
-    const opacity = parseFloat(alpha.replace('[', ''))
+    const opacity = Number(/^\[?([\d.]+)%?\]?$/.exec(alpha)?.[1])
+    if (Number.isNaN(opacity)) return null
     return [...color.slice(0, 3), color[3] * (opacity > 1 ? opacity / 100 : opacity)]
   }
 

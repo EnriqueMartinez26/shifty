@@ -67,6 +67,11 @@ for (const [name, code, expected, extra] of [
     ['<p>:hover #99a1af on #ffffff = 2.60']
   ],
   [
+    'a class with its own opacity',
+    `const A = () => <p className="bg-white text-black/50">x</p>;\nconst B = () => <p className="bg-white text-black/[0.5]">x</p>`,
+    ['<p> #000000/0.5 on #ffffff = 3.98', '<p> #000000/0.5 on #ffffff = 3.98']
+  ],
+  [
     'the brand pair with less opacity',
     `const A = () => <p style={{ ...buttonStyles2000s.selected, opacity: 0.8 }}>x</p>`,
     ['<p> #ffffff on #ff8c42>#e67e22 at 0.8 = 1.96']
