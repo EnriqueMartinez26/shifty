@@ -80,10 +80,8 @@ export const parseBackground = (text) => {
 
 export const isOpaque = (layer) => layer.every(([, , , alpha]) => alpha === 1)
 
-const over = (top, bottom, opacity = 1) => {
-  const alpha = top[3] * opacity
-  return [0, 1, 2].map((i) => top[i] * alpha + bottom[i] * (1 - alpha)).concat(1)
-}
+const over = (top, bottom) =>
+  [0, 1, 2].map((i) => top[i] * top[3] + bottom[i] * (1 - top[3])).concat(1)
 
 const luminance = (color) => {
   const [r, g, b] = color.map((channel) => {
@@ -105,17 +103,28 @@ export const toHex = (color) =>
     .join('')}`
 
 /**
- * Contrast of a text over its painted background, one entry per gradient stop.
- * What is translucent is composed over white, the lightest surface of the app.
+ * Contrast of a text over what is painted behind it, one entry per gradient stop.
+ *
+ * `levels` are the elements from the outermost to the one with the text, as
+ * `{ background: layers, opacity }`. The opacity of an element fades its background,
+ * its text and everything inside it. Behind the first one there is white, the
+ * lightest surface of the app.
  */
-export const measure = (text, layers, opacity) => {
-  const count = Math.max(1, ...layers.map((layer) => layer.length))
+export const measure = (text, levels) => {
+  const count = Math.max(1, ...levels.flatMap(({ background }) => background.map((l) => l.length)))
   return Array.from({ length: count }, (_, i) => {
-    const background = layers.reduceRight(
-      (below, layer) => over(layer[Math.min(i, layer.length - 1)], below),
-      WHITE
-    )
-    const foreground = over(over(text, background), background, opacity)
-    return { background: toHex(background), ratio: contrast(foreground, background) }
+    const paint = ([level, ...inside], behind, last) => {
+      if (!level) return last ? over(last, behind) : behind
+      const own = level.background.reduceRight(
+        (below, layer) => over(layer[Math.min(i, layer.length - 1)], below),
+        behind
+      )
+      return over([...paint(inside, own, last).slice(0, 3), level.opacity], behind)
+    }
+    const background = paint(levels, WHITE)
+    return {
+      background: toHex(background),
+      ratio: contrast(paint(levels, WHITE, text), background)
+    }
   })
 }

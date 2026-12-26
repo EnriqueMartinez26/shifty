@@ -9,7 +9,20 @@ const declarationsOf = (css) =>
   [...css.matchAll(/--color-([\w-]+):\s*([^;]+);/g)].map(([, name, value]) => [name, value.trim()])
 
 const BREAKPOINT = /^(sm|md|lg|xl|2xl)$/
-export const STATES = ['base', 'hover', 'focus', 'active']
+const TOKEN = /^((?:[\w-]+(?:\[[^\]]*\])?:)*)!?(.+?)!?$/
+
+const parseToken = (token) => {
+  const [, prefix = '', utility] = TOKEN.exec(token) ?? []
+  const variants = prefix.split(':').filter((variant) => variant && !BREAKPOINT.test(variant))
+  return { state: variants.join(':') || 'base', utility }
+}
+
+/** `base` and every state the classes name: `hover`, `group-hover`, `aria-pressed`... */
+export const statesOf = (classes) => {
+  const states = new Set(['base', ...classes.split(/\s+/).map((token) => parseToken(token).state)])
+  // WCAG 1.4.3 does not apply to disabled controls.
+  return [...states].filter((state) => !/(^|[:-])disabled(:|$)/.test(state))
+}
 
 /** Reads colors of Tailwind classes and `var()` with the theme of `stylesheet` (index.css). */
 export const createTheme = (stylesheet) => {
@@ -69,11 +82,9 @@ export const createTheme = (stylesheet) => {
     const applied = { changes: state === 'base' }
     const stops = {}
     for (const token of classes.split(/\s+/)) {
-      const [, prefix, utility] = /^((?:[\w-]+(?:\[[^\]]*\])?:)*)!?(.+?)!?$/.exec(token) ?? []
-      if (!utility) continue
-      const variants = prefix.split(':').filter((variant) => variant && !BREAKPOINT.test(variant))
-      if (variants.some((variant) => variant !== state)) continue
-      const [, kind, value] = /^(bg|text|opacity|from|via|to)-(.+)$/.exec(utility) ?? []
+      const { state: own, utility } = parseToken(token)
+      if (own !== 'base' && own !== state) continue
+      const [, kind, value] = /^(bg|text|opacity|from|via|to)-(.+)$/.exec(utility ?? '') ?? []
       if (!kind) continue
       const read = kind === 'opacity' ? Number(value) / 100 : colorOfClass(value)
       if (read === undefined || Number.isNaN(read)) continue
@@ -81,7 +92,7 @@ export const createTheme = (stylesheet) => {
       else if (kind === 'opacity') applied.opacity = read
       else if (kind === 'bg') applied.background = read && [[read]]
       else stops[kind] = read
-      if (variants.length > 0) applied.changes = true
+      if (own !== 'base') applied.changes = true
     }
     if (stops.from && stops.to) {
       applied.background = [[stops.from, stops.via, stops.to].filter(Boolean)]

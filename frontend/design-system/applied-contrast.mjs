@@ -11,9 +11,11 @@ import {
   UNKNOWN,
   unwrap
 } from './static-values.mjs'
-import { createTheme, STATES } from './tailwind-colors.mjs'
+import { createTheme, statesOf } from './tailwind-colors.mjs'
 
 const AA_NORMAL = 4.5
+/** Text this close to white has its background in another file: it is not on a light surface. */
+const INVISIBLE_ON_WHITE = 1.5
 /** D-20261029-01: this exact pair, at full opacity. It is not AA and no other pair enters here. */
 const isApprovedException = (text, stops, opacity) =>
   toHex(text) === '#ffffff' &&
@@ -25,8 +27,10 @@ const STYLE_KEYS = ['background', 'backgroundColor', 'color', 'opacity']
 const FORM_TAGS = new Set(['input', 'textarea', 'select', 'option'])
 const KEEPS_PARENT = /^(inherit|currentcolor)$/i
 const MAX_COMBINATIONS = 400
-/** Outside any element: no text color, no background. */
-const PAGE = [{ when: {}, text: undefined, background: [], opacity: 1 }]
+/** Outside any element: no text color, nothing painted. */
+const PAGE = [{ when: {}, text: undefined, levels: [] }]
+const isPainted = ({ background }) =>
+  background === null || background.some((layer) => layer.some(([, , , alpha]) => alpha > 0))
 
 const attributeOf = (element, name) =>
   unwrap(
@@ -55,8 +59,9 @@ const hasText = (node) =>
  * Text and background pairs below AA that the components apply, whatever the
  * origin of their colors: two valid tokens can also be unreadable together.
  *
- * Reads `style` and `className` of each element, with its opacity and the
- * nearest background of its own file. `files`: Map of path from src to text.
+ * Reads `style` and `className` of each element over the ones around it in its
+ * own file, with their opacity. Text with no background there is measured over
+ * white. `files`: Map of path from src to text.
  *
  * Returns `{ low, unreadable }`, each one `[{ file, line, pair }]`.
  */
@@ -72,13 +77,20 @@ export const findLowContrast = (files, stylesheet) => {
     return { file: source.fileName, line: line + 1 }
   }
 
-  const check = (node, label, { text, background, opacity }) => {
-    const stops = measure(text, background, opacity)
+  const markUnreadable = (node, pair) => {
+    const { file, line } = place(node)
+    unreadable.set(`${file}:${line}`, { file, line, pair })
+  }
+
+  const check = (node, label, { text, levels }) => {
+    const opacity = levels.reduce((product, level) => product * level.opacity, 1)
+    const stops = measure(text, levels)
     const worst = Math.min(...stops.map(({ ratio }) => ratio))
     if (worst >= AA_NORMAL || isApprovedException(text, stops, opacity)) return
+    if (worst < INVISIBLE_ON_WHITE && !levels.some(isPainted)) return markUnreadable(node, label)
     const alpha = text[3] < 1 ? `/${text[3]}` : ''
     const surface = [...new Set(stops.map((stop) => stop.background))].join('>')
-    const faded = opacity < 1 ? ` at ${opacity}` : ''
+    const faded = opacity < 1 ? ` at ${Number(opacity.toFixed(3))}` : ''
     const pair = `${label} ${toHex(text)}${alpha} on ${surface}${faded} = ${worst.toFixed(2)}`
     const { file, line } = place(node)
     low.set(`${file}:${line} ${pair}`, { file, line, pair })
@@ -133,25 +145,33 @@ export const findLowContrast = (files, stylesheet) => {
           .split(/\s+/)
           .filter((token) => !token.includes(HOLE))
           .join(' ')
-        return STATES.map((state) => ({ when: both, state, ...styleOf(values, readable, state) }))
+        return statesOf(readable).map((state) => ({
+          when: both,
+          state,
+          ...styleOf(values, readable, state)
+        }))
       })
     )
     const unique = new Map(own.filter(({ changes }) => changes).map((x) => [JSON.stringify(x), x]))
     return [...unique.values()].slice(0, MAX_COMBINATIONS)
   }
 
-  /** The element over its parent: colors not declared are inherited, backgrounds are stacked. */
+  /** The element inside its parent: text color is inherited, what is painted accumulates. */
   const combine = (own, parent) => {
     const when = merge(own.when, parent.when)
     if (!when) return null
-    const covers = own.background?.some(isOpaque)
-    const stacked = parent.background && [...(own.background ?? []), ...parent.background]
+    const level = { background: own.background ?? null, opacity: own.opacity }
+    if (own.background === undefined) level.background = []
+    const levels = [...parent.levels, level].filter(
+      ({ background, opacity }) => background?.length !== 0 || opacity !== 1
+    )
+    // An opaque background hides what is behind, unless something fades it.
+    const hidesTheRest =
+      level.background?.some(isOpaque) && levels.every(({ opacity }) => opacity === 1)
     return {
       when,
-      state: own.state,
       text: own.text === undefined ? parent.text : own.text,
-      background: own.background === null ? null : covers ? own.background : stacked,
-      opacity: own.opacity * (own.background?.length ? 1 : parent.opacity)
+      levels: hidesTheRest ? [level] : levels
     }
   }
 
@@ -160,21 +180,20 @@ export const findLowContrast = (files, stylesheet) => {
     const isText = hasText(node) || FORM_TAGS.has(tag)
     const inside = new Map()
     for (const own of ownStyles(element)) {
-      const paints =
-        own.background === null || own.background?.some((layer) => layer.some((c) => c[3] > 0))
-      const isPair = own.text !== undefined && paints
+      const isPair = own.text !== undefined && own.background !== undefined && isPainted(own)
+      const isRead = isPair || isText
+      const state = own.state === 'base' ? '' : `:${own.state}`
+      const label = `<${tag}>${state}${isText ? '' : ' (icon or container)'}`
       for (const parent of parents) {
         const applied = combine(own, parent)
         if (!applied) continue
-        const state = own.state === 'base' ? '' : `:${own.state}`
-        const label = `<${tag}>${state}${isText ? '' : ' (icon or container)'}`
+        const { text, levels } = applied
+        const isKnown = text !== null && levels.every(({ background }) => background !== null)
         // text-transparent hides the text on purpose: there is nothing to read.
-        if (applied.text?.[3] === 0) continue
-        if (applied.text && applied.background) {
-          if (isPair || (isText && applied.background.length > 0)) check(element, label, applied)
-        } else if (isPair) {
-          const { file, line } = place(element)
-          unreadable.set(`${file}:${line}`, { file, line, pair: `<${tag}>` })
+        const isVisible = text !== undefined && text?.[3] !== 0
+        if (isRead && isVisible) {
+          if (isKnown) check(element, label, applied)
+          else markUnreadable(element, label)
         }
         if (own.state === 'base') inside.set(JSON.stringify(applied), applied)
       }
@@ -198,10 +217,11 @@ export const findLowContrast = (files, stylesheet) => {
     for (const { value } of pairs) {
       if (value === UNKNOWN) continue
       const applied = styleOf([...value.values, { kind: 'absent' }], '', 'base')
-      if (applied.text && applied.background?.length) check(node, 'style object', applied)
-      else if (applied.text === null || applied.background === null) {
-        const { file, line } = place(node)
-        unreadable.set(`${file}:${line}`, { file, line, pair: 'style object' })
+      const { text, background, opacity } = applied
+      if (text && background?.length) {
+        check(node, 'style object', { text, levels: [{ background, opacity }] })
+      } else if (text === null || background === null) {
+        markUnreadable(node, 'style object')
       }
     }
   }

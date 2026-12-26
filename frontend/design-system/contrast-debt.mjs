@@ -9,12 +9,24 @@
  */
 export const contrastDebt = {
   'src/presentation/components/molecules/ServiceAddonsEditor.tsx': {
-    '<label> #99a1af on #ffffff = 2.60': 3
+    '<label> #99a1af on #ffffff = 2.60': 4,
+    '<p> #99a1af on #ffffff = 2.60': 2
   },
   'src/presentation/components/molecules/ServiceCard.tsx': {
+    '<span> #5c5c5c on #ffffff at 0.6 = 2.71': 1,
+    '<div> (icon or container) #000000 on #ffba8e at 0.6 = 3.46': 1,
     '<div> (icon or container) #ffffff on #ff8c42 = 2.31': 1,
-    '<h3> #404040 on #f5f5f5>#ebebeb at 0.6 = 3.12': 1,
-    '<p> #5c5c5c on #f5f5f5>#ebebeb at 0.6 = 2.51': 1
+    '<div> (icon or container) #ffffff on #ffba8e at 0.6 = 1.66': 1,
+    '<h3> #404040 on #f9f9f9>#f3f3f3 at 0.6 = 3.01': 1,
+    '<p> #5c5c5c on #f9f9f9>#f3f3f3 at 0.6 = 2.44': 1,
+    '<p> #92400e on #fffdf3 at 0.6 = 2.86': 1,
+    '<p> #5c5c5c on #ffffff at 0.6 = 2.71': 2,
+    '<p> #404040 on #ffffff at 0.6 = 3.35': 2,
+    '<button> #404040 on #f9f9f9>#f3f3f3 at 0.6 = 3.01': 1,
+    '<button> #166534 on #f9f9f9>#f3f3f3 at 0.6 = 2.60': 1
+  },
+  'src/presentation/components/navigation/LegalFooterLinks.tsx': {
+    '<span> #b0b0b0 on #ffffff = 2.17': 3
   },
   'src/presentation/components/navigation/Sidebar.tsx': {
     '<button> (icon or container) #ef4444 on #f5ecec>#ebe3e3 = 2.97': 1,
@@ -24,7 +36,10 @@ export const contrastDebt = {
     '<button>:hover (icon or container) #6a7282 on #f3f4f6 = 4.39': 1
   },
   'src/presentation/components/organisms/ReportAppointmentsTable.tsx': {
+    '<thead> (icon or container) #5c5c5c on #eaeaea at 0.6 = 2.25': 1,
+    '<th> #5c5c5c on #eaeaea at 0.6 = 2.25': 6,
     '<td> #404040 on #ffffff at 0.6 = 3.35': 3,
+    '<span> #5c5c5c on #f1f1f1 at 0.6 = 2.40': 1,
     '<td> #5c5c5c on #ffffff at 0.6 = 2.71': 3
   },
   'src/presentation/components/organisms/ServiceFormModal.tsx': {
@@ -51,7 +66,7 @@ export const contrastDebt = {
   },
   'src/presentation/components/organisms/booking/BookingStepConfirmation.tsx': {
     '<p> #99a1af on #ffffff = 2.60': 2,
-    '<label> #99a1af on #ffffff = 2.60': 2
+    '<label> #99a1af on #ffffff = 2.60': 3
   },
   'src/presentation/components/organisms/booking/BookingStepDateTime.tsx': {
     '<span> #6a7282 on #ffffff at 0.8 = 3.28': 1
@@ -147,7 +162,7 @@ export const contrastDebt = {
   }
 }
 
-/** Disabled controls. WCAG 1.4.3 exempts them; they are listed so an enabled one cannot join. */
+/** Disabled controls. WCAG 1.4.3 exempts them; the reviewer checks that they are still disabled. */
 export const inactiveControls = {
   'src/presentation/components/organisms/ServiceFormModal.tsx': {
     '<label> #404040 on #f5f5f5>#ebebeb at 0.5 = 2.50': 1,
@@ -157,14 +172,14 @@ export const inactiveControls = {
     '<button> #b0b0b0 on #e8e8e8>#dcdcdc = 1.58': 1
   },
   'src/presentation/components/organisms/UserFormModal.tsx': {
-    '<input> #404040 on #e8e8e8 at 0.7 = 3.90': 1
+    '<input> #404040 on #ececec>#e9e9e9 at 0.7 = 3.83': 1
   },
   'src/presentation/components/organisms/booking/BookingConfirmationCard.tsx': {
     '<button> #b0b0b0 on #e8e8e8>#dcdcdc = 1.58': 1
   },
   'src/presentation/components/organisms/settings/SettingsIdentityTab.tsx': {
-    '<label> #404040 on #f5f5f5>#ebebeb at 0.5 = 2.50': 1,
-    '<input> #404040 on #f5f5f5>#ebebeb at 0.5 = 2.50': 1
+    '<label> #404040 on #fafafa>#f5f5f5 at 0.5 = 2.41': 1,
+    '<input> #404040 on #fafafa>#f5f5f5 at 0.5 = 2.41': 1
   },
   'src/presentation/pages/ForgotPassword.tsx': {
     '<button> #b0b0b0 on #e8e8e8>#dcdcdc = 1.58': 1
@@ -185,24 +200,29 @@ export const inactiveControls = {
 
 /**
  * Elements whose pair depends on a runtime value (the color of a service or a
- * store) or on code the analysis cannot follow. Not verified: a person reviews them.
+ * store), on code the analysis cannot follow or on a background of another file.
+ * Not verified: a person reviews them.
  */
 export const unreadablePairs = {
   'src/presentation/components/legacy/Icon2000s.tsx': {
-    '<svg>': 1
+    '<svg> (icon or container)': 1
   },
   'src/presentation/components/molecules/ServiceCard.tsx': {
-    '<div>': 1
+    '<div> (icon or container)': 1
   },
   'src/presentation/components/organisms/ServiceFormModal.tsx': {
-    '<div>': 1
+    '<div> (icon or container)': 1,
+    '<p>': 1
   },
   'src/presentation/components/organisms/StaffColumn.tsx': {
-    '<button>': 1
+    '<button> (icon or container)': 1,
+    '<p>': 2
   },
   'src/presentation/components/organisms/calendar/AgendaEventPill.tsx': {
-    '<p>': 1,
-    '<StatusBadge>': 2
+    '<p> (icon or container)': 1,
+    '<span>': 4,
+    '<StatusBadge> (icon or container)': 2,
+    '<p>': 2
   },
   'src/presentation/components/organisms/storefront/StoreLogo.tsx': {
     '<span>': 1

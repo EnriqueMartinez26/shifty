@@ -72,9 +72,29 @@ for (const [name, code, expected, extra] of [
     ['<p> #000000/0.5 on #ffffff = 3.98', '<p> #000000/0.5 on #ffffff = 3.98']
   ],
   [
+    'text with no background in its file, over white',
+    `const A = () => <p style={{ color: colors2000s.text.disabled }}>x</p>; const B = () => <Panel><p className="text-primary">x</p></Panel>`,
+    ['<p> #b0b0b0 on #ffffff = 2.17', '<p> #ff8c42 on #ffffff = 2.31']
+  ],
+  [
+    'the brand pair inside a translucent container',
+    `const A = () => <div className="opacity-60"><button style={buttonStyles2000s.selected}>x</button></div>`,
+    ['<button> #ffffff on #ffba8e>#f0b27a at 0.6 = 1.66']
+  ],
+  [
+    'a background that fades with its text',
+    `const A = () => <p style={{ background: colors2000s.status.info.accent, color: colors2000s.surface.white, opacity: 0.8 }}>x</p>`,
+    ['<p> #ffffff on #4a71e0 at 0.8 = 4.42']
+  ],
+  [
+    'a state of the group or of an attribute',
+    `const A = () => <p className="bg-white text-foreground group-hover:text-gray-400 aria-selected:text-gray-400">x</p>`,
+    ['<p>:group-hover #99a1af on #ffffff = 2.60', '<p>:aria-selected #99a1af on #ffffff = 2.60']
+  ],
+  [
     'the brand pair with less opacity',
     `const A = () => <p style={{ ...buttonStyles2000s.selected, opacity: 0.8 }}>x</p>`,
-    ['<p> #ffffff on #ff8c42>#e67e22 at 0.8 = 1.96']
+    ['<p> #ffffff on #ffa368>#eb984e at 0.8 = 1.96']
   ],
   [
     'only one end of the brand ramp as a flat fill',
@@ -115,6 +135,10 @@ for (const [name, code] of [
     `const A = ({ s }) => { const t = colors2000s.appointmentStatus[s]; return <p style={{ background: t.background, color: t.text }}>x</p> }`
   ],
   [
+    'the state of a disabled control',
+    `const A = () => <button disabled className="bg-white text-foreground disabled:text-gray-400">x</button>`
+  ],
+  [
     'a size that shares the text- prefix',
     `const A = () => <p className="bg-white text-sm text-[10px]">x</p>`
   ]
@@ -124,6 +148,12 @@ for (const [name, code] of [
     assert.deepEqual(analyze(code).unreadable, [])
   })
 }
+
+test('white text whose background is in another file is reported as unreadable', () => {
+  const code = `const A = () => <Banner><p className="text-white">x</p></Banner>`
+  assert.deepEqual(lowIn(code), [])
+  assert.deepEqual(analyze(code).unreadable, [{ file: 'a.tsx', line: 2, pair: '<p>' }])
+})
 
 test('a color only known at runtime is reported as unreadable, not as correct', () => {
   const code = `const A = ({ service }) => <p style={{ background: service.color, color: colors2000s.surface.white }}>x</p>`

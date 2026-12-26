@@ -230,10 +230,14 @@ the decision of the product owner (section 8).
 ### What it does not see
 
 - A color assembled at runtime from pieces, or a color name that reaches the style
-  from another file through a constant whose name does not say it is a color.
-- Contrast of a background that arrives by props from another file, of styles
-  changed by an event handler, of rules written in a stylesheet, or over an image.
-  Translucent backgrounds are measured over white.
+  through React state, `@apply`, an SVG animation, or a constant of another file
+  whose name does not say it is a color.
+- The background that a component of another file paints. Text with none in its own
+  file is measured over white, so an unreadable pair on a dark or gray container of
+  another file passes; light text there is listed in `unreadablePairs`.
+- Contrast of styles changed by an event handler or written in a stylesheet, of
+  classes built by a library such as `clsx`, or over an image. Translucent
+  backgrounds are measured over white. Disabled controls are exempt (WCAG 1.4.3).
 - Large text (3:1): everything is measured at 4.5:1. Borders and focus rings.
 - Raster images. The elements in `unreadablePairs` depend on a store or service
   color and are reviewed by a person.
