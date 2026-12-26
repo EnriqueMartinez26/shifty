@@ -71,6 +71,11 @@ for (const [name, code, expected] of [
   ['rgb()', `const s = { color: 'rgb(188, 75, 9)' }`, ['rgb(188,75,9)']],
   ['modern rgb with alpha', `const s = 'rgb(188 75 9 / 50%)'`, ['rgb(188 75 9/50%)']],
   ['rgba() with a dynamic alpha', 'const s = `rgba(188, 75, 9, ${alpha})`', ['rgba(188,75,9,']],
+  [
+    'both ends of a gradient held in an object',
+    `const ramp = { from: '#bc4b09', to: '#a53c06' }`,
+    ['#bc4b09', '#a53c06']
+  ],
   ['hsl()', `const s = 'hsl(22 91% 39%)'`, ['hsl(22 91% 39%)']],
   ['oklch()', `const s = 'oklch(0.6 0.15 50)'`, ['oklch(0.6 0.15 50)']],
   ['a CSS color name', `<a style={{ background: 'orangered' }} />`, ['orangered']],
@@ -189,7 +194,7 @@ test('stylesheets, HTML shells and the manifest only repeat canonical values', (
   }).map((file) => file.replaceAll('\\', '/'))
   assert.ok(files.includes('src/index.css') && files.includes('public/manifest.webmanifest'))
   for (const file of files) {
-    const content = read(file).replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->/g, '')
+    const content = read(file).replace(/\/\*[\s\S]*?\*\//g, '')
     // `prop: value` pairs of CSS: the only place where a color name is a color.
     const names = file.endsWith('.css')
       ? [...content.matchAll(/[\w-]+\s*:\s*([^;{}]+);/g)].flatMap(([, value]) =>

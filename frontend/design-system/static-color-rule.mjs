@@ -119,7 +119,6 @@ export const findStaticColors = (text, { cssValue = false, themeColors = new Set
 
 const COLOR_PROPERTY =
   /^(--.*|.*color|background|backgroundImage|border(Top|Right|Bottom|Left|Block|Inline)?|outline|fill|stroke|boxShadow|textShadow|filter|backdropFilter|textDecoration|columnRule)$/i
-// Attribute of an element, or the same key in a props or navigation object.
 const NOT_A_COLOR_ATTRIBUTE = /^(href|to|id|htmlFor|key|xlinkHref|aria-.*|data-.*)$/
 const SELECTOR_CALL = /^(querySelector|querySelectorAll|closest|matches|getElementById|locator)$/
 
@@ -201,7 +200,9 @@ export const noStaticColor = {
 
     const check = (node, text) => {
       const { property, attribute, method } = receiverOf(node)
-      if (NOT_A_COLOR_ATTRIBUTE.test(attribute ?? property ?? '')) return
+      if (attribute && NOT_A_COLOR_ATTRIBUTE.test(attribute)) return
+      // Only links: `{ from, to }` in an object can be the two ends of a gradient.
+      if (property === 'href' || property === 'xlinkHref') return
       if (method && SELECTOR_CALL.test(method)) return
       const cssValue = COLOR_PROPERTY.test(property ?? attribute ?? '')
       for (const color of findStaticColors(text, { cssValue, themeColors: theme })) {

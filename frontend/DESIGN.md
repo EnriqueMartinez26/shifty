@@ -206,7 +206,7 @@ ESLint also marks the violation in the editor. The lock lives in `design-system/
   migrated when the file is touched. Adding an entry follows section 8.
 
 What it does not see: a color assembled at runtime from pieces, a CSS color name in
-a constant or property whose name does not say it is a color (`const x = 'tomato'`),
+an `.svg` file, in a gradient with interpolated parts, or in a constant or property whose name does not say it is a color (`const x = 'tomato'`),
 raster images, and a wrong combination of valid tokens. And a file can always be
 edited: someone who changes `colors.ts` and `approved-palette.mjs` together passes the
 lock, so that pair in a diff means "ask for the owner's approval". Review covers those.
