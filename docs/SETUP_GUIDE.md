@@ -4,7 +4,7 @@ This guide explains how to set up the development environment for Shifty on Wind
 
 ## 📋 Prerequisites
 
-- **Python 3.14.7**
+- **Python 3.14.6** (repository local pin; Docker and CI use Python 3.14.7)
 - **Node.js 26.5.0**
 - **npm 11.17.0**
 - **uv 0.11.29**
@@ -53,7 +53,7 @@ This guide explains how to set up the development environment for Shifty on Wind
    ```
    The application will be available at `http://localhost:3000`.
 
-   CI also keeps a temporary Node.js 24.18.0/npm 11.16.0 compatibility lane until Node.js 26 reaches LTS in October 2026.
+   CI currently tests a Node.js 24.18.0/npm 11.16.0 compatibility lane alongside Node.js 26.5.0/npm 11.17.0. Check `.github/workflows/quality.yml` for the current versions.
 
 ## 🛠️ Common Commands
 

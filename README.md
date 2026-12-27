@@ -22,5 +22,6 @@ Do not commit `.env` or credentials.
 
 - [Contributing](CONTRIBUTING.md)
 - [Security reporting](SECURITY.md)
+- [Documentation index](docs/README.md)
 - [Quality standards](docs/QUALITY_STANDARDS.md)
 - [Deployment runbook](docs/DEPLOY_RUNBOOK.md) (operations reference)
