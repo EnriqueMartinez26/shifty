@@ -1,6 +1,8 @@
-import React, { useState } from 'react'
+import React, { useRef, useState } from 'react'
 
 import { Calendar, Clock, Loader2, X } from 'lucide-react'
+
+import { useDialogFocus } from '@presentation/hooks/useDialogFocus'
 
 import {
   argentinaLocalToUtcIso,
@@ -51,6 +53,10 @@ export const RescheduleAppointmentModal: React.FC<RescheduleAppointmentModalProp
   onSubmit,
   onClose
 }) => {
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const dateRef = useRef<HTMLInputElement>(null)
+  // Se abre sobre el detalle del turno: sin foco propio, Escape cerraba el de abajo.
+  useDialogFocus(dialogRef, dateRef, onClose)
   const [date, setDate] = useState(() => formatArgentinaDate(currentStartsAt))
   const [time, setTime] = useState(() => formatArgentinaTime(currentStartsAt))
   const [allowOutsideSchedule, setAllowOutsideSchedule] = useState(false)
@@ -71,6 +77,7 @@ export const RescheduleAppointmentModal: React.FC<RescheduleAppointmentModalProp
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="reschedule-title"
@@ -117,6 +124,7 @@ export const RescheduleAppointmentModal: React.FC<RescheduleAppointmentModalProp
                 <Calendar size={11} /> Nueva fecha
               </label>
               <input
+                ref={dateRef}
                 id="reschedule-date"
                 type="date"
                 value={date}
