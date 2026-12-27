@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 
 import { AbsencesTimeline } from './AbsencesTimeline'
+import { orangeCtaGradient } from '../../../../theme/colors'
 import type { UnifiedCalendarEvent } from '../../../lib/calendarEvents'
 
 // 2026-09-30: el panel de bloqueos y ausencias salio de CalendarContainer
@@ -62,6 +63,9 @@ describe('AbsencesTimeline', () => {
     )
     expect(screen.getByRole('button', { name: 'Editar' })).toHaveClass('min-h-12')
     expect(screen.getByRole('button', { name: 'Desactivar' })).toHaveClass('min-h-12')
+    expect(screen.getByRole('button', { name: 'Desactivar' }).style.background).toBe(
+      orangeCtaGradient
+    )
     fireEvent.click(screen.getByRole('button', { name: 'Editar' }))
     fireEvent.click(screen.getByRole('button', { name: 'Desactivar' }))
 

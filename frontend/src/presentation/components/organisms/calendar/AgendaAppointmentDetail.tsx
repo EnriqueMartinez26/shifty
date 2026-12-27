@@ -117,7 +117,10 @@ export const AgendaAppointmentDetail: React.FC<AgendaAppointmentDetailProps> = (
       >
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <p className="text-sm font-black uppercase tracking-wide" style={{ color: '#A53C06' }}>
+            <p
+              className="text-sm font-black uppercase tracking-wide"
+              style={{ color: colors2000s.text.secondary }}
+            >
               Detalle del turno
             </p>
             <h2
@@ -133,7 +136,7 @@ export const AgendaAppointmentDetail: React.FC<AgendaAppointmentDetailProps> = (
             type="button"
             onClick={onClose}
             aria-label="Cerrar detalle del turno"
-            className="min-h-12 min-w-12 flex-shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#202020]"
+            className="min-h-12 min-w-12 flex-shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
             style={buttonStyles2000s.default}
           >
             <X aria-hidden="true" size={20} className="mx-auto" />

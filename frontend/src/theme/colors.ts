@@ -34,8 +34,8 @@ export const colors2000s = {
     primary: '#404040', // Texto normal
     secondary: '#5c5c5c', // Labels, headers, ayudas y pies (AA sobre bg.secondary)
     disabled: '#b0b0b0', // SOLO controles deshabilitados (1.72:1): nunca contenido
-    onOrange: '#ffffff', // Texto sobre estados oscuros (p. ej. success/info)
-    onOrangeSelection: '#ffffff' // Texto blanco solicitado para CTA de Shifty
+    onOrange: '#ffffff', // Blanco sobre rellenos oscuros (info.dark); se mide en cada par nuevo
+    onOrangeSelection: '#ffffff' // Blanco sobre la rampa de marca: excepcion D-20261029-01, no es AA
   },
 
   // Bordes
@@ -96,10 +96,26 @@ export const colors2000s = {
       border: '#bfdbfe',
       text: '#1d4ed8'
     }
+  },
+
+  // Estado de un turno (Agenda y vista Dia). No es `status`: son siete estados
+  // de negocio que se distinguen entre si; "pendiente" (confirmar) y "seña
+  // pendiente" (cobrar) no son lo mismo. `accent` es borde, `text` va sobre
+  // `background`; la etiqueta y el icono dicen el estado sin depender del color.
+  appointmentStatus: {
+    confirmed: { accent: '#31834b', background: '#dcf5e1', text: '#153b20' },
+    pending: { accent: '#a55a00', background: '#ffe6c7', text: '#4a2900' },
+    pending_payment: { accent: '#9b5b00', background: '#fff0d5', text: '#452800' },
+    cancelled: { accent: '#b64848', background: '#ffdada', text: '#4c1d1d' },
+    completed: { accent: '#39775a', background: '#ddf1e7', text: '#183c2b' },
+    absent: { accent: '#9b4545', background: '#f9e1dc', text: '#451d1d' },
+    expired: { accent: '#65717d', background: '#e7ebef', text: '#28333d' },
+    unknown: { accent: '#67727d', background: '#f1f3f5', text: '#303943' }
   }
 } as const
 
-// CTA y selección usan el naranja de marca con texto blanco.
+// CTA y selección de TODO el panel usan esta rampa con texto blanco; ninguna
+// pantalla define la suya (DESIGN.md, lo exige design-system/).
 export const orangeCtaGradient = `linear-gradient(180deg, ${colors2000s.orange.cta} 0%, ${colors2000s.orange.ctaEnd} 100%)`
 
 // Estilos CSS reutilizables

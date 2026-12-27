@@ -17,3 +17,16 @@
 /scripts/deploy.sh            @mateoscns @EnriqueMartinez26
 /.github/                     @mateoscns @EnriqueMartinez26
 /CLAUDE.md                    @mateoscns @EnriqueMartinez26
+
+# The design system and what can switch its lock off (frontend/DESIGN.md). This
+# review is technical: a new color, token or exception also needs a decision of
+# the product owner in docs/DECISIONES.md, which is why that file is here too.
+/frontend/DESIGN.md           @mateoscns @EnriqueMartinez26
+/frontend/design-system/      @mateoscns @EnriqueMartinez26
+/frontend/src/theme/          @mateoscns @EnriqueMartinez26
+/frontend/src/index.css       @mateoscns @EnriqueMartinez26
+/frontend/eslint.config.mjs   @mateoscns @EnriqueMartinez26
+/frontend/jest.config.js      @mateoscns @EnriqueMartinez26
+/frontend/package.json        @mateoscns @EnriqueMartinez26
+/.githooks/                   @mateoscns @EnriqueMartinez26
+/docs/DECISIONES.md           @mateoscns @EnriqueMartinez26

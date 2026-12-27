@@ -8,6 +8,8 @@ import importPlugin from 'eslint-plugin-import'
 import reactPlugin from 'eslint-plugin-react'
 import reactHooksPlugin from 'eslint-plugin-react-hooks'
 
+import { designLockConfigs } from './design-system/lock-config.mjs'
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 const commonLanguageOptions = {
@@ -230,7 +232,7 @@ export default [
   },
   {
     // Configs en JS (este archivo, jest): sin tipos, solo las reglas base.
-    files: ['*.{js,mjs,cjs}'],
+    files: ['*.{js,mjs,cjs}', 'design-system/**/*.mjs'],
     languageOptions: {
       ecmaVersion: 2023,
       sourceType: 'module',
@@ -248,6 +250,8 @@ export default [
     files: ['*.cjs'],
     languageOptions: { sourceType: 'commonjs' }
   },
+  // Design System Lock: los colores salen de src/theme/colors.ts (DESIGN.md).
+  ...designLockConfigs,
   {
     files: ['src/domain/**/*.{ts,tsx}'],
     rules: {

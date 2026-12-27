@@ -1138,6 +1138,20 @@ Una instrucción en lenguaje natural no es una garantía.
     `localStorage`. `import.meta` solo en `runtime-env` /
     `shared/utils/env` (ts-jest no lo compila).
 
+- **Todo cambio visual sigue `frontend/DESIGN.md`.** Los colores de interfaz se
+  escriben solo en `src/theme/colors.ts`; ninguna pantalla define su propia
+  variante. La rampa `#ff8c42` → `#e67e22` con texto blanco no se toca y es la
+  única excepción de contraste, no cumple AA (decisión del dueño,
+  D-20261029-01). Un color, un token o una excepción nuevos los aprueba el dueño
+  antes de implementarlos, nunca la IA. Lo exige `npm run design:lock`, dentro de
+  `npm run check` (2026-12-26: la Agenda tenía un naranja propio y CI pasaba en
+  verde), que también mide el contraste del par texto y fondo que cada
+  componente aplica: dos tokens válidos pueden ser ilegibles juntos. En cada PR
+  `npm run design:debt` compara colores, pares y paleta con la base; sumar una
+  entrada a `color-exceptions.mjs` o `contrast-debt.mjs` no lo pone en verde.
+  La revisión de `CODEOWNERS` es técnica y no reemplaza esa aprobación.
+  Alcance y límites en `frontend/DESIGN.md` §9.
+
 ### Tamaño y forma
 
 29. **Función de más de 80 líneas necesita justificación en el PR.** En el

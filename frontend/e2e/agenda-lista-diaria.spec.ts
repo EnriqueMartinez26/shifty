@@ -295,8 +295,8 @@ const assertOrangeButtonsHaveWhiteContent = async (
         rect.width === 0 ||
         rect.height === 0 ||
         style.visibility === 'hidden' ||
-        !style.backgroundImage.includes('rgb(188, 75, 9)') ||
-        !style.backgroundImage.includes('rgb(165, 60, 6)')
+        !style.backgroundImage.includes('rgb(255, 140, 66)') ||
+        !style.backgroundImage.includes('rgb(230, 126, 34)')
       ) {
         return []
       }

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 
 import { AgendaAppointmentDetail } from './AgendaAppointmentDetail'
+import { colors2000s } from '../../../../theme/colors'
 import type { UnifiedCalendarEvent } from '../../../lib/calendarEvents'
 
 const appointment: UnifiedCalendarEvent = {
@@ -38,6 +39,9 @@ describe('AgendaAppointmentDetail', () => {
     expect(screen.getByText('Corte y barba')).toBeInTheDocument()
     expect(screen.getByText('Ana Gómez')).toBeInTheDocument()
     expect(screen.getByText('Diseño x1')).toBeInTheDocument()
+    // El naranja es relleno, nunca texto: el rotulo usa la tinta secundaria.
+    expect(colors2000s.text.secondary).toBe('#5c5c5c')
+    expect(screen.getByText('Detalle del turno').style.color).toBe('rgb(92, 92, 92)')
     expect(screen.getByText('Confirmado')).toBeInTheDocument()
     expect(document.activeElement).toBe(
       screen.getByRole('button', { name: 'Cerrar detalle del turno' })

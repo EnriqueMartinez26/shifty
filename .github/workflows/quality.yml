@@ -240,6 +240,14 @@ jobs:
       - name: Check frontend standards
         working-directory: frontend
         run: npm run check
+      # HEAD is the merge commit GitHub builds for the pull request: its first
+      # parent is the exact base this change would enter.
+      - name: Check design debt against the base of the pull request
+        if: github.event_name == 'pull_request'
+        working-directory: frontend
+        run: |
+          git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+          DESIGN_BASE_SHA="$(git rev-parse HEAD^1)" npm run design:debt
       - name: Check backend standards
         working-directory: backend
         run: uv run ruff format --check . && uv run ruff check . && uv run mypy .
