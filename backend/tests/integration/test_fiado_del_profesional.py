@@ -179,7 +179,7 @@ async def test_el_admin_ve_el_contacto_completo_en_el_buscador(
 
     assert res.status_code == 200, res.text
     [ana] = res.json()
-    assert ana["phone"] == "+5491144440001"
+    assert ana["phone"] == "5491144440001"
     assert ana["email"] == "ana-fiado-admin-contacto@example.com"
 
 
