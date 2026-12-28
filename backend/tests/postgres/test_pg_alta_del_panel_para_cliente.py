@@ -160,3 +160,59 @@ async def test_rafaga_del_panel_con_cualquier_profesional_llena_cada_agenda_una_
     assert set(codigos) <= {201, 409}, codigos
     for staff in staffs:
         assert await _activos(owner_engine, staff) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guardado", ["+54 9 11 5555-1234", None])
+async def test_rafaga_de_un_mismo_cliente_deja_una_sola_ficha(
+    guardado: str | None,
+    client: AsyncClient,
+    app_sessions: async_sessionmaker[AsyncSession],
+    owner_engine: AsyncEngine,
+) -> None:
+    """2026-12-27: con la ficha guardada con simbolos cada alta creaba otra.
+    Con ficha o sin ella, N altas a la vez terminan en una."""
+    slug = "fichavieja" if guardado else "fichanueva"
+    headers, service, staffs, slot = await _panel(
+        client, app_sessions, slug, profesionales=4
+    )
+    async with owner_engine.begin() as conn:
+        if guardado:
+            await conn.execute(
+                text(
+                    "insert into users (id, email, hashed_password, first_name, "
+                    "phone, role, store_id, is_active, is_global_admin, "
+                    "created_at, updated_at) "
+                    "select 'cliente-con-simbolos', 'vieja@example.com', 'x', "
+                    "'Ana Real', :phone, 'client', store_id, true, false, "
+                    "now(), now() "
+                    "from staff where id = :staff"
+                ),
+                {"phone": guardado, "staff": staffs[0]},
+            )
+
+    altas = [
+        _alta(service, staff, slot + timedelta(hours=hora), 0, f"{slug}-{hora}-{i}")
+        for hora in range(3)
+        for i, staff in enumerate(staffs)
+    ]
+    respuestas = await asyncio.gather(
+        *(
+            client.post(
+                "/appointments/",
+                headers=headers,
+                json={**alta, "client_phone": "5491155551234"},
+            )
+            for alta in altas
+        )
+    )
+
+    codigos = [r.status_code for r in respuestas]
+    # Telefono nuevo: las que pierden contra el indice unico son 409, nunca 5xx.
+    assert set(codigos) <= ({201} if guardado else {201, 409}), codigos
+    assert 201 in codigos
+    async with owner_engine.connect() as conn:
+        fichas = (
+            await conn.execute(text("select count(*) from users where role = 'client'"))
+        ).scalar_one()
+    assert fichas == 1

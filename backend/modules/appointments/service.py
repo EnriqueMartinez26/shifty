@@ -99,6 +99,7 @@ class ClientBookingPayload(TypedDict, total=False):
     client_name: str
     client_phone: str
     client_email: str | None
+    client_id: str | None
     allow_outside_schedule: bool
 
 
@@ -256,7 +257,7 @@ class AppointmentService:
         Identidad: el telefono SI adopta la ficha del cliente de ESTA tienda:
         quien carga es personal autenticado de la tienda, no un anonimo
         ("un telefono sin OTP no es de nadie" es la regla del portal). La
-        ficha existente no se pisa; ``get_or_create_client`` filtra por tienda.
+        ficha existente no se pisa. Cual es la ficha: ``_panel_client``.
 
         Mismo camino de concurrencia que el portal (regla 4): lock del
         profesional, relectura de bloqueo y choque bajo el lock, INSERT; la
@@ -276,12 +277,7 @@ class AppointmentService:
         candidates = _requested_staff(
             await repo.qualified_staff(store_id, service), data.get("staff_id")
         )
-        client = await repo.get_or_create_client(
-            store_id=store_id,
-            phone=data["client_phone"],
-            name=data["client_name"],
-            email=data.get("client_email"),
-        )
+        client = await self._panel_client(repo, store_id, data)
         staff = await self._lock_panel_staff(
             repo,
             store_id,
@@ -317,6 +313,42 @@ class AppointmentService:
         finally:
             await _apply_tenant_context(self.uow.session)
         return appointment, service, staff
+
+    async def _panel_client(
+        self, repo: PublicRepository, store_id: str, data: ClientBookingPayload
+    ) -> User:
+        """La ficha del turno: la elegida; si no, la de esos digitos; si no hay,
+        una nueva.
+
+        Hay fichas guardadas con simbolos (cargadas desde Usuarios): sin
+        mirarlas, el alta repetia al cliente. Con dos posibles no se elige por
+        nadie. La de digitos exactos gana, como en el portal.
+        """
+        client_id = data.get("client_id")
+        if client_id:
+            chosen = await repo.get_client_by_id(store_id, client_id)
+            if chosen is None:
+                raise ResourceNotFoundException("Cliente", client_id)
+            return chosen
+        phone = data["client_phone"]
+        matches = await repo.clients_with_phone_digits(store_id, phone)
+        if matches and (len(matches) == 1 or matches[0].phone == phone):
+            return matches[0]
+        if matches:
+            raise AppException(
+                message=(
+                    "Hay más de una ficha con ese teléfono. Un administrador "
+                    "tiene que elegir el cliente o corregirlo en Usuarios."
+                ),
+                http_status=HTTPStatus.CONFLICT,
+                error_code="CLIENT_PHONE_AMBIGUOUS",
+            )
+        return await repo.create_client(
+            store_id=store_id,
+            phone=phone,
+            name=data["client_name"],
+            email=data.get("client_email"),
+        )
 
     async def _lock_panel_staff(
         self,

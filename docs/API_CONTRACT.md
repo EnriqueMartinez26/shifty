@@ -3189,6 +3189,7 @@ Responses:
 | `client_name` | string \| null | no | minLength=1, maxLength=100 |
 | `client_phone` | string \| null | no | minLength=6, maxLength=30 |
 | `client_email` | string \| null | no | maxLength=255, format="email" |
+| `client_id` | string \| null | no | minLength=1, maxLength=64, pattern="^[A-Za-z0-9_-]{1,64}$" |
 | `allow_outside_schedule` | boolean | no | default=false |
 
 ### AppointmentExtraServiceItem
@@ -5087,4 +5088,4 @@ Type: `enum("admin", "staff", "receptionist", "client")`
 | `terms_version` | string \| null | no | minLength=1, maxLength=20, pattern="^[A-Za-z0-9._-]{1,20}$" |
 | `privacy_version` | string \| null | no | minLength=1, maxLength=20, pattern="^[A-Za-z0-9._-]{1,20}$" |
 
-Generado desde app.openapi() el 2026-11-17, commit 1869c98b
+Generado desde app.openapi() el 2026-12-27, commit a856d6cf

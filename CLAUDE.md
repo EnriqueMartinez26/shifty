@@ -1015,6 +1015,15 @@ Una instrucción en lenguaje natural no es una garantía.
   `uq_users_client_phone_per_store` (`role = 'client' AND phone IS NOT NULL`;
   el personal puede compartir el teléfono del local). La migración que lo crea
   se detiene con el conteo si ya hay duplicados: no borra ni elige por nadie.
+  El índice compara el texto guardado y hay fichas con símbolos ("+54 9 11
+  5555-1234", cargadas desde Usuarios, que desde el 2026-12-27 guarda el
+  teléfono de un cliente normalizado). El alta del panel
+  (`AppointmentService._panel_client`) usa la ficha elegida (`client_id`, solo
+  administradores); si no, la de dígitos exactos; si no, la única con esos
+  dígitos, y con dos posibles es 409 `CLIENT_PHONE_AMBIGUOUS`. No iguala 54, 9,
+  0 ni 15. El portal, la lista de espera y el OTP siguen por igualdad exacta:
+  cambiar uno solo dejaría que un código mandado a otra casilla abra turnos
+  ajenos. (`test_ficha_con_telefono_con_simbolos.py`)
   El email de un cliente también es único POR TIENDA
   (`uq_users_client_email_per_store`, PV-01, 2026-09-25): el mismo email
   reserva en todas las tiendas que quiera, cada una con su ficha, y el 409 ya

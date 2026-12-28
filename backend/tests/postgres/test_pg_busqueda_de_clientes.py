@@ -16,6 +16,7 @@ from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from modules.public_api.repository import PublicRepository
 from tests.postgres.conftest import auth_headers, register_and_login
 from tests.postgres.planes import (
     condiciones_de_indice,
@@ -62,6 +63,39 @@ async def test_la_busqueda_de_clientes_usa_el_indice_de_la_tienda(
     ]
     assert len(busqueda) == 1, [sql for sql, _ in capturadas]
     plan = await plan_de(app_engine, busqueda[0], store_id=str(store_id))
+
+    assert "users" not in escaneos_secuenciales(plan), resumen(plan)
+    condiciones = condiciones_de_indice(plan)
+    assert any("store_id" in cond for cond in condiciones.values()), resumen(plan)
+
+
+@pytest.mark.asyncio
+async def test_buscar_la_ficha_del_alta_por_digitos_usa_el_indice_de_la_tienda(
+    app_sessions: async_sessionmaker[AsyncSession],
+    app_engine: AsyncEngine,
+    owner_engine: AsyncEngine,
+    client: AsyncClient,
+) -> None:
+    """El alta del panel con un telefono sin ficha exacta (2026-12-27)."""
+    store, _ = await register_and_login(
+        client, app_sessions, slug="digitos-plan", email="digitos-plan@demo.com"
+    )
+    async with owner_engine.begin() as conn:
+        store_id = str(
+            (
+                await conn.execute(
+                    text("select id from stores where public_id = :p"), {"p": store}
+                )
+            ).scalar_one()
+        )
+
+    with sentencias_capturadas(app_engine) as capturadas:
+        async with app_sessions() as session:
+            await PublicRepository(session).clients_with_phone_digits(
+                store_id, "5491155551234"
+            )
+    sentencia = next(s for s in capturadas if "replace(" in s[0])
+    plan = await plan_de(app_engine, sentencia, store_id=store_id)
 
     assert "users" not in escaneos_secuenciales(plan), resumen(plan)
     condiciones = condiciones_de_indice(plan)

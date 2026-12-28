@@ -1,0 +1,294 @@
+"""Un cliente con el telefono guardado con simbolos no se duplica.
+
+2026-12-27. Sintoma: ``POST``/``PATCH /users/`` guardaban el telefono de un
+cliente tal cual ("+54 9 11 5555-1234"). ``GET /users/?q=`` comparaba digitos
+contra ese texto y no lo encontraba, y el alta del panel, que busca por los
+digitos exactos, creaba otra ficha (o 409 si ademas llevaba su email).
+
+Regla: la identidad son los digitos de ``normalize_client_phone``. 54, 9, 0 y
+15 NO se igualan. La reserva publica y el OTP no cambian: siguen por igualdad.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.security import hash_password
+from modules.appointments.model import Appointment
+from modules.stores.model import Store
+from modules.users.model import User, UserRole
+from tests.integration.test_alta_del_panel_para_cliente import (
+    Agenda,
+    _agenda,
+    _reservar,
+    _usuario,
+)
+from tests.integration.test_feature_flags_finance_and_public_privacy import (
+    auth_headers,
+)
+
+DIGITOS = "5491155551234"
+CON_SIMBOLOS = "+54 9 11 5555-1234"
+
+
+async def _ficha(
+    session: AsyncSession, agenda: Agenda, telefono: str, nombre: str = "Ana Real"
+) -> str:
+    store_id = (
+        await session.execute(select(Store.id).where(Store.public_id == agenda.store))
+    ).scalar_one()
+    user = User(
+        email=f"{nombre.replace(' ', '.').lower()}@example.com",
+        hashed_password=hash_password("x-no-login-123"),
+        full_name=nombre,
+        phone=telefono,
+        role=UserRole.CLIENT,
+        store_id=store_id,
+    )
+    session.add(user)
+    await session.commit()
+    return str(user.id)
+
+
+async def _clientes(session: AsyncSession) -> int:
+    return int(
+        await session.scalar(
+            select(func.count()).select_from(User).where(User.role == UserRole.CLIENT)
+        )
+        or 0
+    )
+
+
+async def _cliente_del_turno(session: AsyncSession, res: Any) -> str:
+    assert res.status_code == 201, res.text
+    return str(
+        await session.scalar(
+            select(Appointment.client_id).where(
+                Appointment.id == res.json()["public_id"]
+            )
+        )
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "guardado",
+    [
+        CON_SIMBOLOS,
+        "(549) 11 5555 1234",
+        "+5491155551234",
+        "549\u00a011\u00a05555-1234",
+    ],
+)
+async def test_se_encuentra_y_el_alta_usa_su_ficha(
+    guardado: str, client: AsyncClient, test_session: AsyncSession
+) -> None:
+    agenda = await _agenda(client, "simbolos")
+    ficha = await _ficha(test_session, agenda, guardado)
+
+    for q in (DIGITOS, "551234"):
+        res = await client.get(
+            "/users/", headers=auth_headers(agenda.token), params={"q": q}
+        )
+        assert [u["public_id"] for u in res.json()] == [ficha], q
+
+    # Con el email de la propia ficha: antes, 409 por el email repetido.
+    alta = await _reservar(
+        client,
+        agenda,
+        client_phone=DIGITOS,
+        client_name="Otro Nombre",
+        client_email="ana.real@example.com",
+    )
+
+    assert await _cliente_del_turno(test_session, alta) == ficha
+    assert await _clientes(test_session) == 1
+    user = await test_session.get(User, ficha)
+    assert user is not None
+    assert (user.full_name, user.phone) == ("Ana Real", guardado)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tipeado", ["1155551234", "01155551234", "55551234"])
+async def test_otro_prefijo_o_un_pedazo_no_se_asocia_solo(
+    tipeado: str, client: AsyncClient, test_session: AsyncSession
+) -> None:
+    agenda = await _agenda(client, "prefijos")
+    ficha = await _ficha(test_session, agenda, CON_SIMBOLOS)
+
+    alta = await _reservar(client, agenda, client_phone=tipeado)
+
+    assert await _cliente_del_turno(test_session, alta) != ficha
+    assert await _clientes(test_session) == 2
+
+
+@pytest.mark.asyncio
+async def test_dos_fichas_posibles_no_se_elige_y_la_elegida_si(
+    client: AsyncClient, test_session: AsyncSession
+) -> None:
+    agenda = await _agenda(client, "ambiguo")
+    await _ficha(test_session, agenda, CON_SIMBOLOS)
+    beto = await _ficha(test_session, agenda, "+5491155551234", "Beto Real")
+
+    dudoso = await _reservar(client, agenda, client_phone=DIGITOS)
+
+    assert dudoso.status_code == 409, dudoso.text
+    assert dudoso.json()["error_code"] == "CLIENT_PHONE_AMBIGUOUS"
+    # Lo puede ver recepcion: no nombra a ningun cliente.
+    assert "Real" not in dudoso.text
+    assert await _clientes(test_session) == 2
+    assert await test_session.scalar(select(func.count()).select_from(Appointment)) == 0
+
+    # Misma clave: el rechazo la solto. Con la ficha elegida no hay duda.
+    elegido = await _reservar(client, agenda, client_phone=DIGITOS, client_id=beto)
+    assert await _cliente_del_turno(test_session, elegido) == beto
+
+
+@pytest.mark.asyncio
+async def test_la_ficha_elegida_gana_sobre_la_de_los_digitos_exactos(
+    client: AsyncClient, test_session: AsyncSession
+) -> None:
+    agenda = await _agenda(client, "gemelas")
+    vieja = await _ficha(test_session, agenda, CON_SIMBOLOS)
+    exacta = await _ficha(test_session, agenda, DIGITOS, "Beto Exacto")
+
+    sin_elegir = await _reservar(client, agenda, client_phone=DIGITOS)
+    assert await _cliente_del_turno(test_session, sin_elegir) == exacta
+
+    elegida = await _reservar(
+        client,
+        agenda,
+        client_phone=DIGITOS,
+        client_id=vieja,
+        starts_at=(agenda.slot + timedelta(hours=2)).isoformat(),
+        idempotency_key="gemelas-segunda",
+    )
+    assert await _cliente_del_turno(test_session, elegida) == vieja
+
+
+@pytest.mark.asyncio
+async def test_no_cruza_tiendas_ni_asocia_a_una_cuenta_del_personal(
+    client: AsyncClient, test_session: AsyncSession
+) -> None:
+    ajena = await _agenda(client, "tienda-a")
+    ficha = await _ficha(test_session, ajena, CON_SIMBOLOS)
+    propia = await _agenda(client, "tienda-b")
+
+    buscado = await client.get(
+        "/users/", headers=auth_headers(propia.token), params={"q": DIGITOS}
+    )
+    assert buscado.json() == []
+    for ajeno in (ficha, propia.staff):
+        res = await _reservar(client, propia, client_phone=DIGITOS, client_id=ajeno)
+        assert res.status_code == 404, res.text
+
+    alta = await _reservar(client, propia, client_phone=DIGITOS)
+    assert await _cliente_del_turno(test_session, alta) != ficha
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["receptionist", "professional"])
+async def test_solo_un_administrador_busca_y_elige_ficha(
+    role: str, client: AsyncClient, test_session: AsyncSession
+) -> None:
+    agenda = await _agenda(client, "roles")
+    ficha = await _ficha(test_session, agenda, CON_SIMBOLOS)
+    es_profesional = role == "professional"
+    token = await _usuario(
+        client,
+        test_session,
+        agenda,
+        email="pro-roles@t.com" if es_profesional else "rec@t.com",
+        role=role,
+        user_id=agenda.staff if es_profesional else None,
+    )
+
+    buscar = await client.get(
+        "/users/", headers=auth_headers(token), params={"q": DIGITOS}
+    )
+    assert buscar.status_code == 403
+    elegir = await _reservar(
+        client, agenda, token, client_phone=DIGITOS, client_id=ficha
+    )
+    assert elegir.status_code == 403, elegir.text
+
+    # Sin elegir, el mismo numero cae en su ficha: no nace otra.
+    alta = await _reservar(client, agenda, token, client_phone=DIGITOS)
+    assert await _cliente_del_turno(test_session, alta) == ficha
+
+
+@pytest.mark.asyncio
+async def test_reintentar_el_alta_no_repite_turno_ni_ficha(
+    client: AsyncClient, test_session: AsyncSession
+) -> None:
+    agenda = await _agenda(client, "reintento")
+    await _ficha(test_session, agenda, CON_SIMBOLOS)
+
+    primero = await _reservar(client, agenda, client_phone=DIGITOS)
+    segundo = await _reservar(client, agenda, client_phone=DIGITOS)
+
+    assert primero.json()["public_id"] == segundo.json()["public_id"]
+    assert await _clientes(test_session) == 1
+
+
+@pytest.mark.asyncio
+async def test_usuarios_guarda_el_telefono_del_cliente_normalizado(
+    client: AsyncClient, test_session: AsyncSession
+) -> None:
+    agenda = await _agenda(client, "usuarios")
+    headers = auth_headers(agenda.token)
+
+    async def crear(role: str, phone: str) -> dict[str, Any]:
+        res = await client.post(
+            "/users/",
+            headers=headers,
+            json={
+                "email": f"{role}@example.com",
+                "password": "Password123!",
+                "first_name": "Ana",
+                "role": role,
+                "phone": phone,
+            },
+        )
+        assert res.status_code == 201, res.text
+        creado: dict[str, Any] = res.json()
+        return creado
+
+    cliente = await crear("client", CON_SIMBOLOS)
+    assert cliente["phone"] == DIGITOS
+    # El telefono del personal no es identidad de nadie: queda como se escribio.
+    recepcion = await crear("receptionist", CON_SIMBOLOS)
+    assert recepcion["phone"] == CON_SIMBOLOS
+
+    editado = await client.patch(
+        f"/users/{cliente['public_id']}",
+        headers=headers,
+        json={"phone": "(11) 4444-9999"},
+    )
+    assert editado.json()["phone"] == "1144449999"
+
+
+@pytest.mark.asyncio
+async def test_editar_el_nombre_no_toca_un_telefono_viejo(
+    client: AsyncClient, test_session: AsyncSession
+) -> None:
+    """El formulario reenvia el telefono: normalizarlo ahi chocaba con la ficha
+    gemela y no dejaba corregir ni el nombre."""
+    agenda = await _agenda(client, "nombre")
+    vieja = await _ficha(test_session, agenda, CON_SIMBOLOS)
+    await _ficha(test_session, agenda, DIGITOS, "Beto Exacto")
+
+    res = await client.patch(
+        f"/users/{vieja}",
+        headers=auth_headers(agenda.token),
+        json={"first_name": "Ana Maria", "phone": CON_SIMBOLOS},
+    )
+
+    assert res.status_code == 200, res.text
+    assert res.json()["phone"] == CON_SIMBOLOS

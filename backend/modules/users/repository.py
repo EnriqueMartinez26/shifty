@@ -1,16 +1,17 @@
 """Consultas y escrituras de usuarios del panel. Sin commit: lo hace UserService."""
 
 import re
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from core.security import hash_password_async
+from core.validation import normalize_client_phone
 from infrastructure.persistence.patch import apply_patch
 from modules.auth.service import normalize_email, revoke_sessions_for_user
-from modules.users.model import User
+from modules.users.model import User, UserRole
 
 
 def _valor_de_rol(dato: object) -> str | None:
@@ -24,6 +25,30 @@ def _valor_de_rol(dato: object) -> str | None:
 
 _LIKE_ESCAPE = "\\"
 _PHONE_SEPARATORS = re.compile(r"[\s\-\(\)\+]")
+# Los mismos separadores en SQL. ``replace`` anda igual en Postgres y SQLite;
+# los dos ultimos son los espacios "duros" que trae un telefono pegado.
+_SQL_PHONE_SEPARATORS = (" ", "-", "(", ")", "+", "\t", "\u00a0", "\u202f")
+
+
+def phone_digits(column: Any) -> ColumnElement[str]:
+    """El telefono guardado sin separadores, para comparar digitos.
+
+    Hay fichas cargadas desde Usuarios con el telefono como se tipeo. No es
+    condicion de indice: usarlo SIEMPRE junto a ``users.store_id``. No iguala
+    54, 9, 0 ni 15, como ``normalize_client_phone``.
+    """
+    for separator in _SQL_PHONE_SEPARATORS:
+        column = func.replace(column, separator, "")
+    return cast(ColumnElement[str], column)
+
+
+def _client_phone(phone: str) -> str:
+    """Como lo guarda el alta de turnos. Lo que no se puede leer como telefono
+    queda como vino: este endpoint nunca lo rechazo."""
+    try:
+        return normalize_client_phone(phone)
+    except ValueError:
+        return phone
 
 
 def _like_contains(texto: str) -> str:
@@ -61,7 +86,7 @@ def user_search_condition(q: str, *, by_phone: bool = True) -> ColumnElement[boo
     ]
     digitos = _PHONE_SEPARATORS.sub("", q)
     if by_phone and len(digitos) >= 2 and digitos.isdigit():
-        condiciones.append(User.phone.like(f"%{digitos}%"))
+        condiciones.append(phone_digits(User.phone).like(f"%{digitos}%"))
     return or_(*condiciones)
 
 
@@ -85,6 +110,10 @@ class UserRepository:
         # neutro; ck_users_email_lower rechaza en la base a cualquier camino
         # que se olvide de normalizar.
         payload["email"] = normalize_email(str(payload["email"]))
+        if payload.get("phone") and (
+            _valor_de_rol(payload.get("role")) == UserRole.CLIENT.value
+        ):
+            payload["phone"] = _client_phone(payload["phone"])
 
         new_user = User(
             **payload,
@@ -162,6 +191,16 @@ class UserRepository:
         # "cambio el rol" (AUD2-B3-09).
         rol_pedido = _valor_de_rol(payload.get("role"))
         rol_anterior = _valor_de_rol(user.role)
+
+        # Solo un telefono que cambia: el formulario reenvia el guardado, y
+        # normalizarlo ahi chocaba con otra ficha al editar solo el nombre.
+        telefono = payload.get("phone")
+        if (
+            telefono
+            and telefono != user.phone
+            and (rol_pedido or rol_anterior) == UserRole.CLIENT.value
+        ):
+            payload["phone"] = _client_phone(telefono)
 
         # El router manda solo lo que vino (``exclude_unset``) y ``apply_patch``
         # distingue "vino null" de "no vino": un null borra si la columna admite
