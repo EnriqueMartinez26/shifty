@@ -25,3 +25,10 @@ export interface AppointmentResponseDTO {
   /** "Corte + Barba"; ausente en una respuesta vieja. */
   services_label?: string | null
 }
+
+/** Fila de `GET /appointments/availability` (solo lo que usa el panel). */
+export interface AgendaSlotDTO {
+  staff_id: string
+  starts_at: string
+  status: 'available' | 'booked' | 'blocked'
+}

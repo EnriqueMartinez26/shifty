@@ -6,7 +6,39 @@ import type { CreateUserInput } from '../../domain/use-cases/user/CreateUserUseC
 import { UserRole } from '../../domain/value-objects/UserRole'
 import apiClient from '../../infrastructure/http/client'
 import { HttpUserRepository } from '../../infrastructure/repositories/HttpUserRepository'
+import {
+  clientPhoneDigits,
+  clientPhoneSearchTerm,
+  matchClientPhone,
+  type ClientPhoneMatch
+} from '../../shared/utils/clientPhone'
+import { displayableEmail } from '../../shared/utils/deliverableEmail'
 import { createUserSchema } from '../validators/user.validators'
+
+/** Lo minimo de una ficha para elegirla al cargar un turno. */
+export interface ClientCandidate {
+  id: string
+  /** null si la ficha no tiene nombre ni apellido. */
+  name: string | null
+  phone: string
+  /** Solo una casilla real; el email tecnico (`.noreply`) sale como null. */
+  email: string | null
+  isActive: boolean
+  match: ClientPhoneMatch
+  /**
+   * Mismos digitos que lo tipeado: el alta usa una ficha asi aunque no se la
+   * elija. Con otro prefijo (54, 9, 0, 15) crearia una nueva.
+   */
+  sameDigits: boolean
+}
+
+export interface ClientPhoneMatches {
+  candidates: ClientCandidate[]
+  /** El servidor lleno la pagina: puede haber mas coincidencias sin mostrar. */
+  truncated: boolean
+}
+
+const CLIENT_PHONE_SEARCH_LIMIT = 50
 
 /**
  * Service to manage User operations.
@@ -63,6 +95,49 @@ export class UserService extends BaseService<User> {
    */
   async listUsers(query: UserListQuery, signal?: AbortSignal): Promise<User[]> {
     return await this.execute(() => this.repository.list(query, signal), 'listUsers')
+  }
+
+  /**
+   * Finds the store's clients whose phone matches what the user typed, exact
+   * matches first. Inactive clients are included: booking with their phone
+   * uses their record. Only store admins may call it (403 for the rest).
+   *
+   * @param phone Phone as typed, in any format.
+   * @param signal Cancels the request (react-query passes its own).
+   */
+  async findClientsByPhone(phone: string, signal?: AbortSignal): Promise<ClientPhoneMatches> {
+    const users = await this.listUsers(
+      {
+        q: clientPhoneSearchTerm(phone),
+        role: 'client',
+        limit: CLIENT_PHONE_SEARCH_LIMIT,
+        includeInactive: true
+      },
+      signal
+    )
+    const candidates = users.flatMap((user): ClientCandidate[] => {
+      const match = user.phone ? matchClientPhone(phone, user.phone) : null
+      if (!user.phone || !match) return []
+      const email = user.email.getValue()
+      return [
+        {
+          id: user.id,
+          name: [user.firstName, user.lastName].filter(Boolean).join(' ') || null,
+          phone: user.phone,
+          email: displayableEmail(email),
+          isActive: user.isActive,
+          match,
+          sameDigits: clientPhoneDigits(user.phone) === clientPhoneDigits(phone)
+        }
+      ]
+    })
+    return {
+      candidates: [
+        ...candidates.filter((candidate) => candidate.match === 'same'),
+        ...candidates.filter((candidate) => candidate.match === 'partial')
+      ],
+      truncated: users.length >= CLIENT_PHONE_SEARCH_LIMIT
+    }
   }
 
   /**

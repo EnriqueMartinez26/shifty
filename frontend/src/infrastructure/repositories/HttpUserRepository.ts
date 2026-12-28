@@ -84,6 +84,7 @@ export class HttpUserRepository
           include_inactive: query.includeInactive ?? false,
           q: query.q,
           email: query.email,
+          ...(query.role ? { role: query.role } : {}),
           limit: query.limit,
           offset: query.offset
         },

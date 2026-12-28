@@ -22,7 +22,32 @@ jest.mock('@presentation/hooks/useCalendarAgenda', () => ({
   useCreateAppointment: () => ({ mutateAsync: mockCrearTurno, isPending: false })
 }))
 
-type Payload = { starts_at: string; idempotency_key: string; client_name: string }
+let mockSlots: { staffId: string; startsAt: string }[] = []
+jest.mock('@presentation/hooks/useAgendaAvailability', () => ({
+  useAgendaAvailability: () => ({ data: mockSlots, isFetching: false, isError: false })
+}))
+
+// La busqueda de clientes tiene su suite: NewAppointmentModal.client.test.tsx.
+jest.mock('@presentation/hooks/useClientPhoneSearch', () => ({
+  useClientPhoneSearch: () => ({
+    status: 'idle',
+    candidates: [],
+    truncated: false,
+    retry: jest.fn()
+  })
+}))
+
+jest.mock('@presentation/context/AuthContext', () => ({
+  useAuth: () => ({ user: { public_id: 'st-1', role: 'store_admin' } })
+}))
+
+type Payload = {
+  starts_at: string
+  idempotency_key: string
+  client_name: string
+  client_email?: string
+  notes?: string
+}
 
 const payloadDe = (llamada: number) => mockCrearTurno.mock.calls[llamada]?.[0] as Payload
 
@@ -33,7 +58,7 @@ const completarFormulario = (container: HTMLElement, fecha: string, hora: string
   fireEvent.change(screen.getByPlaceholderText('Ej: Juan Pérez'), {
     target: { value: 'Juan Perez' }
   })
-  fireEvent.change(screen.getByPlaceholderText('PREFIJO + NUM'), {
+  fireEvent.change(screen.getByLabelText('Teléfono'), {
     target: { value: '+5491155550101' }
   })
   const inputFecha = container.querySelector<HTMLInputElement>('input[type="date"]')
@@ -51,6 +76,7 @@ describe('NewAppointmentModal', () => {
   const scrollIntoViewOriginal = Element.prototype.scrollIntoView
 
   beforeEach(() => {
+    mockSlots = []
     mockCrearTurno.mockReset()
     mockCrearTurno.mockResolvedValue('appt-1')
   })
@@ -69,12 +95,102 @@ describe('NewAppointmentModal', () => {
       'Fecha',
       'Hora',
       'Nombre del cliente',
-      'Teléfono',
-      'Email (Opcional)',
-      'Notas (Opcional)'
+      'Teléfono'
     ]) {
       expect(screen.getByLabelText(label)).toBeInTheDocument()
     }
+  })
+
+  it('email y notas arrancan plegados, y al abrirse toman el foco y viajan', async () => {
+    const onClose = jest.fn()
+    const { container } = render(<NewAppointmentModal onClose={onClose} />)
+    expect(screen.queryByLabelText('Email para avisos de este turno')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Notas')).not.toBeInTheDocument()
+
+    completarFormulario(container, '2026-10-01', '10:00')
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar email' }))
+    const email = screen.getByLabelText('Email para avisos de este turno')
+    expect(email).toHaveFocus()
+    fireEvent.change(email, { target: { value: 'juan@example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar notas' }))
+    fireEvent.change(screen.getByLabelText('Notas'), { target: { value: 'Llega tarde' } })
+    crear()
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+    expect(payloadDe(0)).toMatchObject({ client_email: 'juan@example.com', notes: 'Llega tarde' })
+  })
+
+  it('un horario libre completa la hora y el payload lleva ese mismo instante', async () => {
+    mockSlots = [
+      { staffId: 'st-2', startsAt: '2099-10-01T13:00:00+00:00' },
+      { staffId: 'st-1', startsAt: '2099-10-01T13:00:00+00:00' },
+      { staffId: 'st-1', startsAt: '2099-10-01T14:15:00+00:00' }
+    ]
+    const onClose = jest.fn()
+    const { container } = render(<NewAppointmentModal onClose={onClose} />)
+    completarFormulario(container, '2099-10-01', '08:00')
+
+    // "Cualquiera": dos profesionales libres a las 10 son un solo horario.
+    expect(screen.getAllByRole('button', { name: '10:00' })).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: '11:15' }))
+    expect(screen.getByLabelText<HTMLInputElement>('Hora').value).toBe('11:15')
+    expect(screen.getByRole('button', { name: '11:15' })).toHaveAttribute('aria-pressed', 'true')
+    crear()
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+    expect(new Date(payloadDe(0).starts_at).toISOString()).toBe('2099-10-01T14:15:00.000Z')
+  })
+
+  // Sin este filtro se ofrece el hueco de otro profesional y el alta se rechaza.
+  it.each([
+    ['el profesional solo ve sus horarios libres', true],
+    ['al elegir un profesional solo quedan sus horarios libres', false]
+  ])('%s', (_caso, isProfessional) => {
+    mockSlots = [
+      { staffId: 'st-2', startsAt: '2099-10-01T13:00:00+00:00' },
+      { staffId: 'st-1', startsAt: '2099-10-01T14:15:00+00:00' }
+    ]
+    const { container } = render(
+      <NewAppointmentModal onClose={jest.fn()} isProfessional={isProfessional} />
+    )
+    completarFormulario(container, '2099-10-01', '08:00')
+    if (!isProfessional) {
+      expect(screen.getByRole('button', { name: '10:00' })).toBeInTheDocument()
+      fireEvent.change(screen.getByLabelText('Profesional'), { target: { value: 'st-1' } })
+    }
+
+    expect(screen.getByRole('button', { name: '11:15' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '10:00' })).not.toBeInTheDocument()
+  })
+
+  it('un dia pasado no sugiere horarios y se carga con hora manual', () => {
+    const { container } = render(<NewAppointmentModal onClose={jest.fn()} />)
+    completarFormulario(container, '2025-01-15', '13:00')
+
+    expect(screen.queryByText(/horarios libres/i)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Crear Turno' })).not.toBeDisabled()
+  })
+
+  it('dice que falta completar mientras el boton esta deshabilitado', () => {
+    render(<NewAppointmentModal onClose={jest.fn()} />)
+
+    expect(
+      screen.getByText('Falta completar: teléfono, nombre, servicio, hora.')
+    ).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Teléfono'), { target: { value: '12ab' } })
+    expect(screen.getByText(/^Falta completar: teléfono/)).toBeInTheDocument()
+  })
+
+  it('dos envios seguidos crean un solo turno', async () => {
+    const onClose = jest.fn()
+    const { container } = render(<NewAppointmentModal onClose={onClose} />)
+    completarFormulario(container, '2026-10-01', '10:00')
+
+    crear()
+    crear()
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+    expect(mockCrearTurno).toHaveBeenCalledTimes(1)
   })
 
   it('crea un turno pasado en el instante UTC de la hora argentina tipeada', async () => {

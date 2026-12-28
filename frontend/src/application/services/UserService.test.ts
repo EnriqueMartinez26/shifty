@@ -164,6 +164,73 @@ describe('UserService', () => {
     })
   })
 
+  describe('findClientsByPhone', () => {
+    const client = (id: string, phone: string | null, extra: { email?: string } = {}) =>
+      User.fromPrimitives({
+        id,
+        email: extra.email ?? `${id}@example.com`,
+        firstName: 'Ana',
+        lastName: null,
+        phone,
+        role: 'client',
+        isActive: true,
+        createdAt: new Date().toISOString()
+      })
+
+    it('pide solo clientes, por el final del telefono, y reenvia la senal', async () => {
+      mockRepository.list.mockResolvedValue([])
+      const { signal } = new AbortController()
+
+      const result = await service.findClientsByPhone('+54 9 11 5555-0001', signal)
+
+      expect(mockRepository.list).toHaveBeenCalledWith(
+        { q: '550001', role: 'client', limit: 50, includeInactive: true },
+        signal
+      )
+      expect(result).toEqual({ candidates: [], truncated: false })
+    })
+
+    it('devuelve lo minimo, el mismo telefono primero, y nunca el email tecnico', async () => {
+      mockRepository.list.mockResolvedValue([
+        client('otra-area', '5493415550001'),
+        client('ilegible', '15155550001'),
+        client('misma', '5491155550001', { email: '5491155550001@store1.noreply' }),
+        client('con-simbolos', '+54 9 11 5555-0001')
+      ])
+
+      const { candidates } = await service.findClientsByPhone('11 5555-0001')
+
+      expect(candidates.map(({ id, match, sameDigits }) => [id, match, sameDigits])).toEqual([
+        ['misma', 'same', false],
+        ['con-simbolos', 'same', false],
+        ['ilegible', 'partial', false]
+      ])
+      expect(candidates[0]).toEqual({
+        id: 'misma',
+        name: 'Ana',
+        phone: '5491155550001',
+        email: null,
+        isActive: true,
+        match: 'same',
+        sameDigits: false
+      })
+
+      const exacta = await service.findClientsByPhone('5491155550001')
+      expect(exacta.candidates.filter(({ sameDigits }) => sameDigits).map(({ id }) => id)).toEqual([
+        'misma',
+        'con-simbolos'
+      ])
+    })
+
+    it('una pagina llena se informa como recortada', async () => {
+      mockRepository.list.mockResolvedValue(
+        Array.from({ length: 50 }, (_, i) => client(`c-${i}`, '5493415550001'))
+      )
+
+      expect((await service.findClientsByPhone('1155550001')).truncated).toBe(true)
+    })
+  })
+
   describe('deleteUser', () => {
     it('should call repository delete with correct id', async () => {
       mockRepository.delete.mockResolvedValue(undefined)

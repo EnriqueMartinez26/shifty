@@ -26,6 +26,9 @@ export const useDialogFocus = (
     initialFocusRef.current?.focus()
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      // Ya la atendio la confirmacion que esta encima: sin esto, Escape la
+      // cerraba y la volvia a abrir, y Tab sacaba el foco de ella.
+      if (event.defaultPrevented) return
       if (event.key === 'Escape') {
         event.preventDefault()
         onCloseRef.current()

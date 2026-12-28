@@ -8,6 +8,8 @@ import type {
 
 import { appointmentService } from '@application/services/AppointmentService'
 
+import { AGENDA_AVAILABILITY_KEY } from './useAgendaAvailability'
+
 export const useCalendarAgenda = (fromDate: string, toDate: string) => {
   return useQuery<AppointmentRange>({
     queryKey: ['calendar-agenda', fromDate, toDate],
@@ -38,6 +40,10 @@ export const useCreateAppointment = () => {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['calendar-agenda'] })
       void queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
+    },
+    // Con exito o con un 409, los horarios libres en pantalla quedaron viejos.
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: AGENDA_AVAILABILITY_KEY })
     }
   })
 }
