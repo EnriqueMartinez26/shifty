@@ -233,6 +233,47 @@ async def test_la_ficha_elegida_tiene_que_tener_ese_telefono(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("guardado", "pegado"),
+    [
+        ("4444-3333/12", "4444333312"),
+        ("4444-3333 #12", "4444333312"),
+        ("4444-3333, 4444-5555", "4444333344445555"),
+    ],
+)
+async def test_elegir_la_ficha_no_pega_un_interno_ni_dos_numeros(
+    guardado: str, pegado: str, client: AsyncClient, test_session: AsyncSession
+) -> None:
+    """2026-12-28: con ``client_id`` se sacaban todos los simbolos de lo
+    guardado y "4444-3333/12" pasaba por el 4444333312, que es otro telefono."""
+    agenda = await _agenda(client, "interno")
+    ficha = await _ficha(test_session, agenda, guardado)
+
+    res = await _reservar(client, agenda, client_phone=pegado, client_id=ficha)
+
+    assert res.status_code == 409, res.text
+    assert res.json()["error_code"] == "CLIENT_PHONE_MISMATCH"
+    assert await _clientes(test_session) == 1
+    assert await test_session.scalar(select(func.count()).select_from(Appointment)) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "guardado",
+    [CON_SIMBOLOS, "011.15.5555.1234", "\u202a+54 9 11 5555\u20111234\u202c"],
+)
+async def test_elegir_una_ficha_con_simbolos_sigue_andando(
+    guardado: str, client: AsyncClient, test_session: AsyncSession
+) -> None:
+    agenda = await _agenda(client, "elegida")
+    ficha = await _ficha(test_session, agenda, guardado)
+
+    res = await _reservar(client, agenda, client_phone=DIGITOS, client_id=ficha)
+
+    assert await _cliente_del_turno(test_session, res) == ficha
+
+
+@pytest.mark.asyncio
 async def test_no_cruza_tiendas_ni_asocia_a_una_cuenta_del_personal(
     client: AsyncClient, test_session: AsyncSession
 ) -> None:

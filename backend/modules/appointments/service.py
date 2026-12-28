@@ -9,7 +9,6 @@ Responsabilidades:
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -73,6 +72,7 @@ from modules.services.selection import rescheduled_duration
 from modules.staff.model import Staff, StaffBlock
 from modules.stores.model import Store
 from modules.users.model import User
+from modules.users.repository import client_phone_text
 from modules.waitlist.events import EVENT_SLOT_RELEASED, slot_released_payload
 
 if TYPE_CHECKING:
@@ -333,7 +333,7 @@ class AppointmentService:
             chosen = await repo.get_client_by_id(store_id, client_id)
             if chosen is None:
                 raise ResourceNotFoundException("Cliente", client_id)
-            stored = re.sub(r"[^0-9]", "", chosen.phone or "")
+            stored = client_phone_text(chosen.phone or "")
             if panel_phone_key(stored) != panel_phone_key(phone):
                 raise AppException(
                     message=(
