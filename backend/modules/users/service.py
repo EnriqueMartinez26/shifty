@@ -14,7 +14,6 @@ pero codigo equivocado hasta AUD2-B3-10 (2026-09-20).
 
 from __future__ import annotations
 
-import re
 from http import HTTPStatus
 from typing import Any
 
@@ -26,6 +25,7 @@ from modules.users.model import User, UserRole
 from modules.users.repository import (
     UserRepository,
     _valor_de_rol,
+    client_phone_text,
     clients_with_phone,
 )
 
@@ -84,11 +84,9 @@ class UserService:
         """Otro cliente de la tienda ya tiene ese telefono, quiza con otro
         formato. El lock que toma la busqueda queda hasta el commit: sin esto,
         Usuarios y el alta de un turno a la vez dejaban dos fichas."""
-        # Sin cualquier simbolo, tambien los que el alta de turnos no acepta
-        # ("011.15.5555.0001"): asi se compara lo guardado.
-        digits = re.sub(r"[^0-9]", "", phone or "")
-        if not digits:
-            return
+        digits = client_phone_text(phone or "")
+        if not digits.isdigit():
+            return  # No se lee como un telefono: no identifica a nadie.
         if await clients_with_phone(self.db, store_id, digits, exclude_id=exclude_id):
             raise AppException(
                 message="Ya hay un cliente con ese teléfono.",

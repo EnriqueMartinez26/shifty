@@ -321,13 +321,35 @@ async def test_dos_altas_a_la_vez_con_otro_formato_dejan_una_ficha(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("metodo", ["POST", "PATCH"])
 async def test_el_alta_y_usuarios_a_la_vez_dejan_una_ficha(
+    metodo: str,
     client: AsyncClient,
     app_sessions: async_sessionmaker[AsyncSession],
     owner_engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     headers, service, staffs, slot = await _panel(client, app_sessions, "altayusr")
+    ruta, cuerpo = (
+        "/users/",
+        {
+            "email": "gemelo@example.com",
+            "password": "Password123!",
+            "role": "client",
+            "phone": "011 15 5555-0001",
+        },
+    )
+    otras = 0
+    if metodo == "PATCH":
+        previo = await client.post(
+            ruta, headers=headers, json={**cuerpo, "phone": "1144449999"}
+        )
+        assert previo.status_code == 201, previo.text
+        ruta, cuerpo = (
+            f"/users/{previo.json()['public_id']}",
+            {"phone": "011 15 5555-0001"},
+        )
+        otras = 1
     busco = asyncio.Event()
     real = PublicRepository.clients_with_phone_digits
 
@@ -352,20 +374,11 @@ async def test_el_alta_y_usuarios_a_la_vez_dejan_una_ficha(
         )
     )
     await asyncio.wait_for(busco.wait(), timeout=10)
-    usuario = await client.post(
-        "/users/",
-        headers=headers,
-        json={
-            "email": "gemelo@example.com",
-            "password": "Password123!",
-            "role": "client",
-            "phone": "011 15 5555-0001",
-        },
-    )
+    usuario = await client.request(metodo, ruta, headers=headers, json=cuerpo)
 
     assert (await alta).status_code == 201
     assert usuario.status_code == 409, usuario.text
-    assert await _fichas_y_turnos(owner_engine) == (1, 1, 1)
+    assert await _fichas_y_turnos(owner_engine) == (1 + otras, 1, 1)
 
 
 @pytest.mark.asyncio

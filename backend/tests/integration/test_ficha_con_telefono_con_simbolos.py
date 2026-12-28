@@ -87,6 +87,8 @@ async def _cliente_del_turno(session: AsyncSession, res: Any) -> str:
         "(549) 11 5555 1234",
         "+5491155551234",
         "011.15.5555.1234",
+        "011\u201115\u20115555\u20111234",
+        "\u202a+54 9 11 5555-1234\u202c",
         "549\u00a011\u00a05555-1234",
     ],
 )
@@ -320,16 +322,44 @@ async def test_usuarios_guarda_el_telefono_del_cliente_normalizado(
 
     cliente = await crear("client", CON_SIMBOLOS)
     assert cliente["phone"] == DIGITOS
+    pegado = await client.patch(
+        f"/users/{cliente['public_id']}",
+        headers=headers,
+        json={"phone": "\u202a11.4444\u20112222\u202c"},
+    )
+    assert pegado.json()["phone"] == "1144442222"
     # El telefono del personal no es identidad de nadie: queda como se escribio.
     recepcion = await crear("receptionist", CON_SIMBOLOS)
     assert recepcion["phone"] == CON_SIMBOLOS
 
-    editado = await client.patch(
-        f"/users/{cliente['public_id']}",
-        headers=headers,
-        json={"phone": "(11) 4444-9999"},
-    )
-    assert editado.json()["phone"] == "1144449999"
+
+@pytest.mark.asyncio
+async def test_usuarios_no_pega_dos_numeros_en_uno(
+    client: AsyncClient, test_session: AsyncSession
+) -> None:
+    """Un interno, una nota o dos telefonos en el mismo campo quedan como se
+    escribieron: sin el separador eran otro numero, de otra persona."""
+    agenda = await _agenda(client, "dos-numeros")
+    headers = auth_headers(agenda.token)
+    ficha = await _ficha(test_session, agenda, DIGITOS)
+
+    for texto in (
+        "11 4444-3333 / 11 5555-2222",
+        "11 4444-3333, 11 5555-2222",
+        "11 4444-3333 - 11 5555-2222",
+        "4444-3333 #12",
+        "4444-3333/12",
+        "11 4444-3333 (casa)",
+    ):
+        res = await client.patch(
+            f"/users/{ficha}", headers=headers, json={"phone": texto}
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["phone"] == texto
+
+    # "4444-3333/12" no es el 4444333312.
+    alta = await _reservar(client, agenda, client_phone="4444333312")
+    assert await _cliente_del_turno(test_session, alta) != ficha
 
 
 @pytest.mark.asyncio

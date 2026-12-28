@@ -95,6 +95,9 @@ async def test_buscar_la_ficha_del_alta_por_digitos_usa_el_indice_de_la_tienda(
                 store_id, "5491155551234"
             )
     sentencia = next(s for s in capturadas if "replace(" in s[0])
+    # 2026-12-28: con ORDER BY id + LIMIT y 75.000 usuarios, Postgres recorria
+    # la clave primaria (todas las tiendas) en vez del indice de la tienda.
+    assert "ORDER BY" not in sentencia[0]
     plan = await plan_de(app_engine, sentencia, store_id=store_id)
 
     assert "users" not in escaneos_secuenciales(plan), resumen(plan)

@@ -26,9 +26,17 @@ def _valor_de_rol(dato: object) -> str | None:
 
 _LIKE_ESCAPE = "\\"
 _PHONE_SEPARATORS = re.compile(r"[\s\-\(\)\+]")
-# Los mismos separadores en SQL. ``replace`` anda igual en Postgres y SQLite;
-# los dos ultimos son los espacios "duros" que trae un telefono pegado.
-_SQL_PHONE_SEPARATORS = (" ", "-", "(", ")", "+", ".", "\t", "\u00a0", "\u202f")
+# Lo que puede separar los digitos de un mismo telefono: lo que se tipea y lo que
+# viene en un numero pegado (espacios y guiones "duros", marcas de direccion
+# invisibles). La barra, la coma y el numeral no estan: separan dos telefonos o
+# un interno. ``replace`` anda igual en Postgres y SQLite.
+_SQL_PHONE_SEPARATORS = (
+    *(" ", "-", "(", ")", "+", ".", "\t", "\u00a0", "\u202f"),
+    *("\u2010", "\u2011", "\u2013", "\u2014"),
+    *("\u200e", "\u202a", "\u202c", "\u2066", "\u2069"),
+)
+# E.164: con mas digitos hay mas de un numero.
+_MAX_PHONE_DIGITS = 15
 # Primer entero del advisory lock del telefono de un cliente. Los otros: 7001
 # (jobs de pagos) y 0x5348 (billing); los de un solo argumento (fiado) viven en
 # otro espacio.
@@ -70,6 +78,8 @@ async def clients_with_phone(
                 "clave": f"{store_id}:{panel_phone_key(phone)}",
             },
         )
+    # Sin ORDER BY: con LIMIT, Postgres recorria la clave primaria (todas las
+    # tiendas) en vez del indice de la tienda.
     query = (
         select(User)
         .where(
@@ -77,7 +87,6 @@ async def clients_with_phone(
             User.role == UserRole.CLIENT,
             phone_digits(User.phone).in_(panel_phone_forms(phone)),
         )
-        .order_by(User.id)
         .limit(2)
     )
     if exclude_id is not None:
@@ -85,13 +94,18 @@ async def clients_with_phone(
     return list((await db.execute(query)).scalars().all())
 
 
-def _client_phone(phone: str) -> str:
-    """Como lo guarda el alta de turnos. Lo que no se puede leer como telefono
-    queda como vino: este endpoint nunca lo rechazo."""
+def client_phone_text(phone: str) -> str:
+    """Como se guarda el telefono de un cliente: solo digitos, como el alta de
+    turnos. Lo que no es claramente UN telefono (letras, dos numeros, un
+    interno, muy corto) queda como vino: este endpoint nunca lo rechazo."""
+    digits = "".join(phone.split())
+    for separator in _SQL_PHONE_SEPARATORS:
+        digits = digits.replace(separator, "")
     try:
-        return normalize_client_phone(phone)
+        digits = normalize_client_phone(digits)
     except ValueError:
         return phone
+    return digits if len(digits) <= _MAX_PHONE_DIGITS else phone
 
 
 def _like_contains(texto: str) -> str:
@@ -160,7 +174,7 @@ class UserRepository:
         if payload.get("phone") and (
             _valor_de_rol(payload.get("role")) == UserRole.CLIENT.value
         ):
-            payload["phone"] = _client_phone(payload["phone"])
+            payload["phone"] = client_phone_text(payload["phone"])
 
         new_user = User(
             **payload,
@@ -247,7 +261,7 @@ class UserRepository:
             and telefono != user.phone
             and (rol_pedido or rol_anterior) == UserRole.CLIENT.value
         ):
-            payload["phone"] = _client_phone(telefono)
+            payload["phone"] = client_phone_text(telefono)
 
         # El router manda solo lo que vino (``exclude_unset``) y ``apply_patch``
         # distingue "vino null" de "no vino": un null borra si la columna admite
