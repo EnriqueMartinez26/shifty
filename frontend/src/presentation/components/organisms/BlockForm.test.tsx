@@ -16,6 +16,30 @@ const form: BlockFormState = {
 }
 
 describe('BlockForm', () => {
+  it('mantiene el escudo y una jerarquía secundaria de sentence case con superficie compacta', () => {
+    const { container } = render(
+      <BlockForm
+        form={form}
+        blockDate="2026-10-08"
+        recurrenceUntil="2026-10-15"
+        staffId="st-1"
+        staffMembers={[{ id: 'st-1', displayName: 'Ana' }]}
+        templates={[{ key: 'lunch', label: 'Almuerzo', reason: 'Almuerzo' }]}
+        isEditing={false}
+        occurrences={8}
+        canSave
+        onChange={jest.fn()}
+        onSave={jest.fn()}
+        onReset={jest.fn()}
+      />
+    )
+    const heading = screen.getByRole('heading', { name: 'Bloqueos de agenda' })
+    expect(heading).not.toHaveClass('uppercase', 'text-lg', 'font-black')
+    expect(container.firstElementChild).toHaveClass('p-4')
+    expect(container.querySelector('svg.lucide-shield-ban')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Almuerzo' })).toBeInTheDocument()
+  })
+
   it.each([
     'Profesional',
     'Motivo interno',

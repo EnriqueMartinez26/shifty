@@ -7,6 +7,8 @@ import {
   type TestInfo
 } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
 
 import { reservarCupoAuth } from './support/authBudget'
 
@@ -124,7 +126,12 @@ const iniciarSesionEnLaAgenda = async (page: Page): Promise<string> => {
 }
 
 const fechaDeHoy = async (page: Page) => {
-  await expect(page.getByRole('button', { name: 'Hoy' })).toHaveAttribute('aria-pressed', 'true')
+  const todayButton = page.getByRole('button', { name: 'Hoy', exact: true })
+  if (await todayButton.count()) {
+    await expect(todayButton).toHaveAttribute('aria-pressed', 'true')
+  } else {
+    await expect(page.getByRole('group', { name: 'Navegación de fecha' })).toContainText('Hoy,')
+  }
   return page.getByLabel('Otra fecha').inputValue()
 }
 
@@ -363,7 +370,7 @@ test.describe('Agenda diaria del panel', () => {
     request
   }, testInfo) => {
     const token = await iniciarSesionEnLaAgenda(page)
-    const dailyView = page.getByRole('button', { name: 'Agenda del día' })
+    const dailyView = page.getByRole('button', { name: 'Día', exact: true })
     await expect(dailyView).toHaveAttribute('aria-pressed', 'true')
     const todayDateKey = await fechaDeHoy(page)
     await assertOrangeButtonsHaveWhiteContent(page)
@@ -386,13 +393,60 @@ test.describe('Agenda diaria del panel', () => {
       cliente: pendingClientName
     })
 
-    await page.getByRole('button', { name: 'Mañana' }).click()
+    await page.getByRole('button', { name: 'Siguiente' }).click()
     await expect(datePicker).toHaveValue(dateKey)
     const pendingCard = tarjeta(page, pendingClientName)
     await expect(pendingCard).toBeVisible()
     await expect(estadoDe(pendingCard)).toHaveText('Pendiente de pago')
-    await expect(pendingCard).toHaveCSS('background-color', 'rgb(255, 240, 213)')
+    await expect(pendingCard).toHaveCSS('background-color', 'rgb(255, 255, 255)')
     await page.screenshot({ path: testInfo.outputPath('agenda-pendiente.png'), fullPage: true })
+
+    for (const width of [320, 390, 1280]) {
+      await page.setViewportSize({ width, height: 900 })
+      if (width === 1280) {
+        await expect(
+          page.getByRole('button', { name: 'Agenda del día', exact: true })
+        ).toHaveAttribute('aria-pressed', 'true')
+      } else {
+        await expect(dailyView).toHaveAttribute('aria-pressed', 'true')
+      }
+      await expect(datePicker).toHaveValue(dateKey)
+      await expect(page.getByRole('button', { name: 'Anterior' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Siguiente' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Nuevo turno' })).toBeVisible()
+      await expect(pendingCard).toBeVisible()
+      await expect(pendingCard).toHaveCSS(
+        'background-color',
+        width === 1280 ? 'rgb(255, 240, 213)' : 'rgb(255, 255, 255)'
+      )
+      const agendaHeadingBox = await page
+        .getByRole('heading', { name: 'Agenda', exact: true })
+        .boundingBox()
+      const newAppointmentButtonBox = await page
+        .getByRole('button', { name: 'Nuevo turno' })
+        .boundingBox()
+      expect.soft(agendaHeadingBox).not.toBeNull()
+      expect.soft(newAppointmentButtonBox).not.toBeNull()
+      if (agendaHeadingBox && newAppointmentButtonBox) {
+        expect
+          .soft(agendaHeadingBox.x + agendaHeadingBox.width)
+          .toBeLessThanOrEqual(newAppointmentButtonBox.x)
+      }
+      const todayButton = page.getByRole('button', { name: 'Hoy', exact: true })
+      await expect.soft(todayButton).toBeVisible()
+      await checkNoHorizontalOverflow(page, width)
+      await page.screenshot({
+        path: testInfo.outputPath(`agenda-${width}-px.png`),
+        fullPage: true,
+        scale: 'css'
+      })
+      if (await todayButton.isVisible()) {
+        await todayButton.click()
+        await expect(datePicker).toHaveValue(todayDateKey)
+        await page.getByRole('button', { name: 'Siguiente' }).click()
+        await expect(datePicker).toHaveValue(dateKey)
+      }
+    }
 
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.getByRole('button', { name: 'Hoy' }).click()
@@ -422,7 +476,7 @@ test.describe('Agenda diaria del panel', () => {
     await expect(card).toBeVisible()
     await expect(estadoDe(card)).toHaveText('Confirmado')
     await expect(estadoDe(card)).toBeVisible()
-    await expect(card).toHaveCSS('background-color', 'rgb(220, 245, 225)')
+    await expect(card).toHaveCSS('background-color', 'rgb(255, 255, 255)')
     await page.screenshot({ path: testInfo.outputPath('agenda-confirmado.png'), fullPage: true })
 
     await card.getByRole('button', { name: 'Ver turno' }).click()
@@ -439,7 +493,7 @@ test.describe('Agenda diaria del panel', () => {
     await expect(detail.getByText('Cancelado')).toBeVisible()
     await expect(estadoDe(card)).toHaveText('Cancelado')
     await expect(estadoDe(card)).toBeVisible()
-    await expect(card).toHaveCSS('background-color', 'rgb(255, 218, 218)')
+    await expect(card).toHaveCSS('background-color', 'rgb(255, 255, 255)')
     await page.screenshot({
       path: testInfo.outputPath('agenda-estados-verde-naranja-rojo.png'),
       fullPage: true
@@ -450,11 +504,11 @@ test.describe('Agenda diaria del panel', () => {
       await checkNoHorizontalOverflow(page, width)
       await expect(detail).toBeVisible()
     }
-    // A 720 CSS px viewport matches the layout width of a 1440 px display at 200% zoom.
+    // Additional 720 CSS px reflow probe; this does not verify native browser zoom.
     await page.setViewportSize({ width: 720, height: 900 })
     await checkNoHorizontalOverflow(page, 720)
     await page.screenshot({
-      path: testInfo.outputPath('agenda-reflow-200-equivalent.png'),
+      path: testInfo.outputPath('agenda-reflow-720px.png'),
       fullPage: true
     })
   })
@@ -505,7 +559,7 @@ test.describe('Agenda diaria del panel', () => {
       [...posiciones].sort((a, b) => a - b)
     )
 
-    // Cada estado tiene nombre accesible y una forma propia, no solo un fondo.
+    // State labels remain readable without relying on the neutral card surface.
     const estados: Array<[string, string]> = [
       [confirmado, 'Confirmado'],
       [pendiente, 'Pendiente de pago'],
@@ -540,6 +594,244 @@ test.describe('Agenda diaria del panel', () => {
     await page.screenshot({ path: testInfo.outputPath('agenda-orden-estados.png'), fullPage: true })
     for (const width of [320, 412]) {
       await page.setViewportSize({ width, height: 900 })
+      await checkNoHorizontalOverflow(page, width)
+    }
+  })
+
+  test('captura el primer viewport móvil con cuatro turnos sintéticos', async ({
+    page,
+    request
+  }, testInfo) => {
+    const token = await iniciarSesionEnLaAgenda(page)
+    const runDateOffset = 100 + (Number.parseInt(runId.slice(-4), 16) % 500)
+    const densityBaseDate = process.env.E2E_DENSITY_BASE_DATE ?? (await fechaDeHoy(page))
+    const dateKey = sumarDias(densityBaseDate, runDateOffset)
+    const api = apiDelPanel(request, token)
+    const base = etiqueta(testInfo, 'QA Densidad')
+    const agenda = await prepararAgendaPropia(api, base, { conSena: false })
+    await api.patch(`/services/${agenda.serviceId}`, { name: 'Corte de pelo' })
+    await api.patch(`/staff/${agenda.staffId}`, { display_name: 'Ana Pérez' })
+    const runSuffix = runId.slice(-6)
+    const clientes = [
+      `Camila Pérez ${runSuffix}`,
+      `Martín Díaz ${runSuffix}`,
+      `Sofía López ${runSuffix}`,
+      `María Fernanda de la Cruz ${runSuffix}`
+    ]
+
+    const appointments = await Promise.all(
+      clientes.map((cliente, index) =>
+        turnoDelPanel(api, agenda, {
+          dateKey,
+          hora: `${String(9 + index).padStart(2, '0')}:00`,
+          cliente
+        })
+      )
+    )
+    await api.patch(`/appointments/${appointments[2]!.public_id}/cancel`, {})
+    await abrirFecha(page, dateKey)
+    await expect(
+      page.locator('section[aria-labelledby="agenda-daily-heading"] > ol > li')
+    ).toHaveCount(4)
+    const captureLabel = process.env.E2E_AGENDA_CAPTURE_LABEL ?? 'final-mockup-after'
+    const evidenceDirectory = resolve('test-results/agenda-compact-evidence')
+    await mkdir(evidenceDirectory, { recursive: true })
+    const dateInput = page.getByLabel('Otra fecha')
+    const dateSurface = page.locator('label').filter({ has: dateInput })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.mouse.move(1, 1)
+
+    const captureDateState = async (state: string) => {
+      const visualState = await dateSurface.evaluate((element) => {
+        const style = globalThis.getComputedStyle(element)
+        return {
+          borderColor: style.borderColor,
+          borderRadius: style.borderRadius,
+          borderWidth: style.borderWidth,
+          boxShadow: style.boxShadow,
+          outlineColor: style.outlineColor,
+          outlineOffset: style.outlineOffset,
+          outlineStyle: style.outlineStyle,
+          outlineWidth: style.outlineWidth,
+          focused: element.contains(document.activeElement)
+        }
+      })
+      await writeFile(
+        resolve(evidenceDirectory, `${captureLabel}-date-${state}-390x844.json`),
+        JSON.stringify(visualState, null, 2),
+        'utf8'
+      )
+      await page.screenshot({
+        path: resolve(evidenceDirectory, `${captureLabel}-date-${state}-390x844.png`),
+        fullPage: false
+      })
+      return visualState
+    }
+
+    await page.getByRole('heading', { name: 'Agenda', exact: true }).click()
+    await expect(dateInput).not.toBeFocused()
+    const dateRest = await captureDateState('rest')
+    expect(dateRest.outlineStyle, 'la fecha no muestra foco en reposo').toBe('none')
+
+    await dateSurface.hover()
+    const dateHover = await captureDateState('hover')
+    expect(dateHover.focused, 'hover no debe simular foco de teclado').toBe(false)
+
+    await dateSurface.click()
+    await expect(dateInput).toBeFocused()
+    await page.keyboard.press('Escape')
+    const datePointerFocus = await captureDateState('pointer-focus')
+    expect(datePointerFocus.outlineStyle, 'el foco por puntero sigue visible').not.toBe('none')
+
+    await page.getByRole('button', { name: 'Anterior' }).focus()
+    await page.keyboard.press('Tab')
+    await expect(dateInput).toBeFocused()
+    const dateKeyboardFocus = await captureDateState('keyboard-focus')
+    expect(dateKeyboardFocus.outlineStyle, 'el foco de teclado sigue visible').not.toBe('none')
+
+    await dateInput.fill(dateKey)
+    for (const width of [320, 390, 1280]) {
+      await page.setViewportSize({ width, height: 844 })
+      await page.evaluate(() => globalThis.scrollTo(0, 0))
+      const appointmentBoxes = await Promise.all(
+        clientes.map(async (clientName) => {
+          const card = tarjeta(page, clientName)
+          await expect(card).toBeVisible()
+          const rowAction = card.getByTestId('agenda-event-row-action')
+          await expect(rowAction).toBeVisible()
+          expect(
+            await rowAction.locator('button, a, [role="button"]').count(),
+            `la fila de ${clientName} no debe contener controles interactivos anidados`
+          ).toBe(0)
+          const actionBox = await rowAction.boundingBox()
+          expect(actionBox?.height ?? 0, `objetivo táctil de ${clientName}`).toBeGreaterThanOrEqual(
+            48
+          )
+          const box = await card.boundingBox()
+          if (!box) throw new Error(`No se pudo medir la tarjeta de ${clientName}`)
+          return {
+            top: box.y,
+            bottom: box.y + box.height,
+            height: box.height
+          }
+        })
+      )
+      const viewport = await page.evaluate(() => {
+        const visible = (element: Element | undefined): DOMRect | null => {
+          if (!element || element.getClientRects().length === 0) return null
+          return element.getBoundingClientRect()
+        }
+        const firstVisible = (selector: string) =>
+          [...document.querySelectorAll(selector)].find(
+            (element) => element.getClientRects().length > 0
+          )
+        const header = visible(firstVisible('[data-testid="agenda-header-row"]'))
+        const dateNavigation = visible(firstVisible('[aria-label="Navegación de fecha"]'))
+        const viewControls = visible(firstVisible('[aria-label="Vista de agenda"]'))
+        const listHeading = visible(firstVisible('[data-testid="agenda-daily-list-heading"]'))
+        return {
+          width: globalThis.innerWidth,
+          height: globalThis.innerHeight,
+          scrollY: globalThis.scrollY,
+          headerControlsHeight: header?.height ?? null,
+          dateNavigationHeight: dateNavigation?.height ?? null,
+          viewControlsHeight: viewControls?.height ?? null,
+          listHeadingHeight: listHeading?.height ?? null
+        }
+      })
+      const averageCardHeight = Number(
+        (
+          appointmentBoxes.reduce((total, box) => total + box.height, 0) / appointmentBoxes.length
+        ).toFixed(2)
+      )
+      const baselineAverageCardHeight = 257.625
+      const density = {
+        ...viewport,
+        fixtureDate: dateKey,
+        runId,
+        role: 'store_admin',
+        deviceScaleFactor: await page.evaluate(() => globalThis.devicePixelRatio),
+        firstCardTop: appointmentBoxes[0]!.top,
+        bottomMargin: viewport.height - appointmentBoxes.at(-1)!.bottom,
+        syntheticClients: clientes,
+        syntheticAppointmentCount: appointmentBoxes.length,
+        appointmentRows: appointmentBoxes.map((box, index) => ({
+          client: clientes[index],
+          top: Number(box.top.toFixed(2)),
+          bottom: Number(box.bottom.toFixed(2)),
+          height: Number(box.height.toFixed(2))
+        })),
+        cardHeights: appointmentBoxes.map((box) => Number(box.height.toFixed(2))),
+        averageCardHeight,
+        baselineAverageCardHeight: width === 390 ? baselineAverageCardHeight : null,
+        reductionPercent:
+          width === 390
+            ? Number(
+                (
+                  ((baselineAverageCardHeight - averageCardHeight) / baselineAverageCardHeight) *
+                  100
+                ).toFixed(2)
+              )
+            : null,
+        fullyVisibleAppointmentCount: appointmentBoxes.filter(
+          (box) => box.top >= 0 && box.bottom <= viewport.height
+        ).length
+      }
+
+      await writeFile(
+        resolve(evidenceDirectory, `${captureLabel}-${width}x844-density.json`),
+        JSON.stringify(density, null, 2),
+        'utf8'
+      )
+      await page.screenshot({
+        path: resolve(evidenceDirectory, `${captureLabel}-${width}x844.png`),
+        fullPage: false
+      })
+      await writeFile(
+        testInfo.outputPath(`agenda-${width}x844-density.json`),
+        JSON.stringify(density, null, 2),
+        'utf8'
+      )
+      await page.screenshot({
+        path: testInfo.outputPath(`agenda-${width}x844-viewport.png`),
+        fullPage: false
+      })
+      expect(density).toMatchObject({
+        width,
+        height: 844,
+        scrollY: 0,
+        fixtureDate: dateKey,
+        runId,
+        syntheticClients: clientes,
+        syntheticAppointmentCount: 4
+      })
+      if (width === 390) {
+        expect(
+          density.fullyVisibleAppointmentCount,
+          'los cuatro turnos sintéticos deben quedar completos en el primer viewport'
+        ).toBe(4)
+        expect
+          .soft(density.firstCardTop, 'la primera tarjeta comienza en y=240–260')
+          .toBeGreaterThanOrEqual(240)
+        expect
+          .soft(density.firstCardTop, 'la primera tarjeta comienza en y=240–260')
+          .toBeLessThanOrEqual(260)
+        expect
+          .soft(density.bottomMargin, 'la fixture conserva al menos 64 px inferiores')
+          .toBeGreaterThanOrEqual(64)
+      }
+      if (width < 768) {
+        const dateLabel = page
+          .getByRole('group', { name: 'Navegación de fecha' })
+          .locator('span[aria-hidden="true"]')
+        await expect
+          .soft(dateLabel)
+          .toHaveText(/^(Lun|Mar|Mié|Jue|Vie|Sáb|Dom)\. \d{2}\/\d{2}\/\d{2}$/)
+        const dateFits = await dateLabel.evaluate(
+          (element) => element.scrollWidth <= element.clientWidth
+        )
+        expect.soft(dateFits, 'la fecha compacta no se trunca').toBe(true)
+      }
       await checkNoHorizontalOverflow(page, width)
     }
   })
@@ -598,11 +890,16 @@ test.describe('Agenda diaria del panel', () => {
     await turnoDelPanel(api, agenda, { dateKey, hora: '10:00', cliente })
 
     await abrirFecha(page, dateKey)
-    const verTurno = tarjeta(listaDelDia(page), cliente).getByRole('button', { name: 'Ver turno' })
+    const verTurno = tarjeta(listaDelDia(page), cliente).getByTestId('agenda-event-row-action')
     await verTurno.focus()
-    await page.keyboard.press('Enter')
-
     const detail = page.getByRole('dialog', { name: cliente })
+    await page.keyboard.press('Space')
+    await expect(detail).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(detail).toBeHidden()
+    await expect(verTurno).toBeFocused()
+
+    await page.keyboard.press('Enter')
     await expect(detail).toBeVisible()
     await expect(detail).toHaveAttribute('aria-modal', 'true')
     const cerrar = detail.getByRole('button', { name: 'Cerrar detalle del turno' })
@@ -688,11 +985,16 @@ test.describe('Agenda diaria del panel', () => {
     const card = tarjeta(lista, cliente)
     await expect(estadoDe(card)).toHaveText('Confirmado')
     const iconoConfirmado = await iconoDeEstado(card)
-    await card.getByRole('button', { name: 'Marcar turno como completado' }).click()
+    await card.getByTestId('agenda-event-row-action').click()
+    const detail = page.getByRole('dialog', { name: cliente })
+    await expect(detail).toBeVisible()
+    await detail.getByRole('button', { name: 'Marcar turno como completado' }).click()
     const confirmacion = page.getByRole('alertdialog')
     await expect(confirmacion).toContainText(cliente)
     await confirmacion.getByRole('button', { name: 'Confirmar', exact: true }).click()
     await expect(confirmacion).toBeHidden()
+    await detail.getByRole('button', { name: 'Cerrar detalle del turno' }).click()
+    await expect(detail).toBeHidden()
 
     const atendidos = lista.locator('details').filter({ hasText: /Atendidos \(\d+\)/ })
     await expect(atendidos).toBeVisible()

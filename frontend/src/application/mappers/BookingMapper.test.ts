@@ -26,6 +26,20 @@ const dto: AppointmentResponseDTO = {
   services_label: 'Corte'
 }
 
+const chargeDTO: AppointmentResponseDTO = {
+  ...dto,
+  price_amount: '1200.00',
+  payment_status: 'approved',
+  payment_amount: '300.00',
+  remaining_amount: '900.00',
+  remainder_payment: {
+    amount: '100.00',
+    method: 'efectivo',
+    created_at: '2026-10-01T13:30:00.000Z'
+  },
+  addons_amount: '200.00'
+}
+
 describe('BookingMapper.toDomain', () => {
   it('mapea cada campo del DTO a la entidad', () => {
     const turno = BookingMapper.toDomain(dto)
@@ -57,6 +71,44 @@ describe('BookingMapper.toDomain', () => {
     expect(() =>
       BookingMapper.toDomain({ ...dto, starts_at: dto.ends_at, ends_at: dto.starts_at })
     ).toThrow(expect.objectContaining({ code: 'INVALID_TIME_SPAN' }))
+  })
+
+  it('preserva los campos de cobro y el resto histórico del turno', () => {
+    const turno = BookingMapper.toDomain(chargeDTO)
+
+    expect(turno.charge).toEqual({
+      priceAmount: '1200.00',
+      paymentStatus: 'approved',
+      paymentAmount: '300.00',
+      remainingAmount: '900.00',
+      remainderPayment: {
+        amount: '100.00',
+        method: 'efectivo',
+        createdAt: '2026-10-01T13:30:00.000Z'
+      },
+      addonsAmount: '200.00'
+    })
+    expect(BookingMapper.toResponseDTO(turno)).toEqual(chargeDTO)
+  })
+
+  it('distingue un payload anterior sin proyección de un cobro explícitamente nulo', () => {
+    const legacy = BookingMapper.toDomain(dto)
+    const noCurrentPayment = BookingMapper.toDomain({
+      ...dto,
+      price_amount: '1200.00',
+      payment_status: null,
+      payment_amount: null,
+      remaining_amount: '1200.00',
+      remainder_payment: null,
+      addons_amount: '0.00'
+    })
+
+    expect(legacy.charge).toBeUndefined()
+    expect(noCurrentPayment.charge).toMatchObject({
+      priceAmount: '1200.00',
+      paymentStatus: null,
+      remainingAmount: '1200.00'
+    })
   })
 })
 

@@ -227,11 +227,11 @@ const BlockIdentityFields: React.FC<
 export const BlockForm: React.FC<BlockFormProps> = (props) => {
   const { form, isEditing, canSave, onChange } = props
   return (
-    <div className="p-6 rounded-[8px] space-y-4" style={panelStyle}>
-      <div className="flex items-center gap-3">
+    <div className="p-4 rounded-[6px] space-y-3" style={panelStyle}>
+      <div className="flex items-center gap-2">
         <ShieldBan className="w-5 h-5" style={{ color: colors2000s.orange.accent }} />
         <h3
-          className="text-lg font-black uppercase tracking-tight"
+          className="text-base font-semibold tracking-tight"
           style={{ color: colors2000s.text.primary }}
         >
           Bloqueos de agenda

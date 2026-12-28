@@ -86,7 +86,7 @@ jest.mock('../hooks/useStoreWriteAccess', () => ({
 const openerOf = (clientName: string) => {
   const card = screen.getByText(clientName).closest('article')
   if (!(card instanceof HTMLElement)) throw new Error(`No encontre la tarjeta de ${clientName}`)
-  return within(card).getByRole('button', { name: 'Ver turno' })
+  return within(card).getByTestId('agenda-event-row-action')
 }
 
 const openDetail = () => {

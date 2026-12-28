@@ -35,8 +35,8 @@ const block: UnifiedCalendarEvent = {
   status: 'blocked'
 }
 
-const renderEvent = (event: UnifiedCalendarEvent) => (
-  <article>
+const renderEvent = (event: UnifiedCalendarEvent, isNext = false) => (
+  <article data-next={isNext ? 'true' : 'false'}>
     <span>{event.title}</span>
     <span>{event.status}</span>
   </article>
@@ -46,7 +46,6 @@ describe('AgendaDailyList', () => {
   it('counts only appointment records and chooses the next future valid booking', () => {
     render(
       <AgendaDailyList
-        dateLabel="domingo 20 de septiembre de 2026"
         now={new Date('2026-09-20T15:30:00.000Z')}
         events={[
           appointment('cancelled', 'Carla Cancelada', '2026-09-20T16:00:00.000Z', 'cancelled'),
@@ -58,8 +57,16 @@ describe('AgendaDailyList', () => {
       />
     )
 
-    expect(screen.getByText('Turnos registrados: 3')).toBeInTheDocument()
-    expect(screen.getByText('Próximo: 14:00 · Alba Confirmada · Confirmado')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Turnos' })).toBeInTheDocument()
+    expect(
+      screen.getByText('3', { selector: '[data-testid="agenda-daily-count"]' })
+    ).toHaveAttribute('aria-label', '3 turnos')
+    expect(screen.queryByText(/\d+ turnos/)).not.toBeInTheDocument()
+    expect(screen.getByText('Alba Confirmada').closest('article')).toHaveAttribute(
+      'data-next',
+      'true'
+    )
+    expect(screen.queryByText(/Próximo:/)).not.toBeInTheDocument()
     expect(screen.getByText('Carla Cancelada')).toBeInTheDocument()
     expect(screen.getByText('cancelled')).toBeInTheDocument()
   })
@@ -67,7 +74,6 @@ describe('AgendaDailyList', () => {
   it('keeps completed appointments in a collapsed section with a count', () => {
     render(
       <AgendaDailyList
-        dateLabel="domingo 20 de septiembre de 2026"
         now={new Date('2026-09-20T20:00:00.000Z')}
         events={[
           appointment('completed', 'Luis Atendido', '2026-09-20T18:00:00.000Z', 'completed')
@@ -86,9 +92,8 @@ describe('AgendaDailyList', () => {
   })
 
   it('does not invent a next booking from cancelled or unknown statuses', () => {
-    render(
+    const { container } = render(
       <AgendaDailyList
-        dateLabel="domingo 20 de septiembre de 2026"
         now={new Date('2026-09-20T15:30:00.000Z')}
         events={[
           appointment('cancelled', 'Carla Cancelada', '2026-09-20T16:00:00.000Z', 'cancelled'),
@@ -103,8 +108,40 @@ describe('AgendaDailyList', () => {
       />
     )
 
-    expect(screen.getByText('No hay próximos turnos para esta fecha.')).toBeInTheDocument()
+    expect(container.querySelector('[data-next="true"]')).not.toBeInTheDocument()
     expect(screen.getByText('Nora Nuevo Estado')).toBeInTheDocument()
     expect(screen.getByText('awaiting_review')).toBeInTheDocument()
+  })
+
+  it('marks only the earliest future eligible appointment and keeps equal-time order stable', () => {
+    render(
+      <AgendaDailyList
+        now={new Date('2026-09-20T23:30:00.000Z')}
+        events={[
+          appointment('cancelled', 'Carla Cancelada', '2026-09-20T23:35:00.000Z', 'cancelled'),
+          appointment('first-tie', 'Nora Pendiente', '2026-09-20T23:45:00.000Z', 'pending'),
+          appointment('second-tie', 'Alba Confirmada', '2026-09-20T23:45:00.000Z', 'confirmed'),
+          appointment('later', 'Luis Más tarde', '2026-09-21T00:00:00.000Z', 'confirmed')
+        ]}
+        renderEvent={renderEvent}
+      />
+    )
+
+    expect(screen.getByText('Nora Pendiente').closest('article')).toHaveAttribute(
+      'data-next',
+      'true'
+    )
+    expect(screen.getByText('Alba Confirmada').closest('article')).toHaveAttribute(
+      'data-next',
+      'false'
+    )
+    expect(screen.getByText('Carla Cancelada').closest('article')).toHaveAttribute(
+      'data-next',
+      'false'
+    )
+    expect(screen.getByText('Luis Más tarde').closest('article')).toHaveAttribute(
+      'data-next',
+      'false'
+    )
   })
 })

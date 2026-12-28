@@ -212,13 +212,11 @@ describe('CalendarContainer - vistas, orden y navegacion (F11c-08)', () => {
 
       expect(precedes(screen.getByText('Alba Antes'), screen.getByText('Bruno Despues'))).toBe(true)
       const alba = within(eventCard('Alba Antes'))
-      expect(alba.getByText('22:30')).toBeInTheDocument()
-      expect(alba.getByText('23:30')).toBeInTheDocument()
-      expect(alba.getByText('Ana Gomez')).toBeInTheDocument()
+      expect(alba.getByTestId('agenda-event-time')).toHaveTextContent(/22:30.*23:30/)
+      expect(alba.getByText('Corte · Ana Gomez')).toBeInTheDocument()
       const bruno = within(eventCard('Bruno Despues'))
-      expect(bruno.getByText('10:00')).toBeInTheDocument()
-      expect(bruno.getByText('11:00')).toBeInTheDocument()
-      expect(bruno.getByText('Ana Gomez')).toBeInTheDocument()
+      expect(bruno.getByTestId('agenda-event-time')).toHaveTextContent(/10:00.*11:00/)
+      expect(bruno.getByText('Corte · Ana Gomez')).toBeInTheDocument()
     })
   })
 
@@ -518,16 +516,15 @@ describe('CalendarContainer - vista inicial y preferencia', () => {
   it('en un telefono arranca en agenda diaria y conserva Lista como vista secundaria', () => {
     setPhone(true)
     render(<CalendarContainer />)
-    expect(screen.getByRole('button', { name: 'Agenda del día' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
-    expect(screen.getByRole('button', { name: 'Lista' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: 'Día' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('button', { name: 'Agenda del día' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Lista' })).not.toBeInTheDocument()
     expect(
-      (screen.getByRole('combobox', { name: 'Vista de agenda' }) as HTMLSelectElement).value
-    ).toBe('daily')
-    expect(screen.queryByRole('group', { name: 'Vista de agenda' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Lista' }))
+      (screen.getByRole('combobox', { name: 'Otras vistas' }) as HTMLSelectElement).value
+    ).toBe('')
+    fireEvent.change(screen.getByRole('combobox', { name: 'Otras vistas' }), {
+      target: { value: 'list' }
+    })
     expect(screen.getByRole('status')).toHaveTextContent('Lista en móvil · 14 días')
     expect(screen.getByRole('button', { name: 'Ver solo este día' })).toBeInTheDocument()
   })
@@ -535,9 +532,9 @@ describe('CalendarContainer - vista inicial y preferencia', () => {
   it('permite las vistas secundarias en móvil y conserva el rango acotado de la lista', () => {
     setPhone(true)
     render(<CalendarContainer />)
-    const select = screen.getByRole('combobox', { name: 'Vista de agenda' })
+    const select = screen.getByRole('combobox', { name: 'Otras vistas' })
 
-    for (const view of ['daily', 'day', 'week', 'month', 'list'] as const) {
+    for (const view of ['day', 'list'] as const) {
       fireEvent.change(select, { target: { value: view } })
       expect((select as HTMLSelectElement).value).toBe(view)
       if (view === 'day') {
@@ -564,6 +561,30 @@ describe('CalendarContainer - vista inicial y preferencia', () => {
     expect(window.localStorage.getItem('shifty.agenda.view:adm-1')).toBeNull()
   })
 
+  it('Día en móvil abre la lista diaria y deja la grilla en Otras vistas', () => {
+    setPhone(true)
+    render(<CalendarContainer />)
+    const dailyView = screen.getByRole('button', { name: 'Día' })
+    const secondaryViews = screen.getByRole('combobox', { name: 'Otras vistas' })
+
+    fireEvent.change(secondaryViews, { target: { value: 'day' } })
+    expect(
+      screen.getByRole('region', {
+        name: 'Agenda diaria por profesional, desplazable horizontalmente'
+      })
+    ).toBeInTheDocument()
+
+    fireEvent.click(dailyView)
+
+    expect(dailyView).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('No hay turnos para esta fecha.')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('region', {
+        name: 'Agenda diaria por profesional, desplazable horizontalmente'
+      })
+    ).not.toBeInTheDocument()
+  })
+
   it('describe el límite de resultados según la vista móvil activa', () => {
     setPhone(true)
     mockAppointments = [
@@ -576,7 +597,7 @@ describe('CalendarContainer - vista inicial y preferencia', () => {
     ]
     mockTotal = 5
     render(<CalendarContainer />)
-    const select = screen.getByRole('combobox', { name: 'Vista de agenda' })
+    const select = screen.getByRole('combobox', { name: 'Otras vistas' })
     const status = () =>
       screen.getAllByRole('status').find((item) => item.textContent?.startsWith('Se muestran'))
 
@@ -588,11 +609,11 @@ describe('CalendarContainer - vista inicial y preferencia', () => {
     expect(status()).toHaveTextContent('de este día.')
     expect(status()).toHaveTextContent('revisar otros días')
 
-    fireEvent.change(select, { target: { value: 'week' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Semana' }))
     expect(status()).toHaveTextContent('de esta semana.')
     expect(status()).toHaveTextContent('revisar otras semanas')
 
-    fireEvent.change(select, { target: { value: 'month' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Mes' }))
     expect(status()).toHaveTextContent('de este mes.')
     expect(status()).toHaveTextContent('revisar otros meses')
   })
@@ -610,13 +631,14 @@ describe('CalendarContainer - vista inicial y preferencia', () => {
     ]
 
     render(<CalendarContainer />)
-    fireEvent.click(screen.getByRole('button', { name: 'Lista' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Otras vistas' }), {
+      target: { value: 'list' }
+    })
 
     expect(screen.getByText('Alma Móvil')).toBeInTheDocument()
     const card = within(eventCard('Alma Móvil'))
-    expect(card.getByText('10:00')).toBeInTheDocument()
-    expect(card.getByText('10:30')).toBeInTheDocument()
-    expect(card.getByText('Ana Gomez')).toBeInTheDocument()
+    expect(card.getByTestId('agenda-event-time')).toHaveTextContent(/10:00.*10:30/)
+    expect(card.getByText('Corte · Ana Gomez')).toBeInTheDocument()
     expect(
       screen.queryByRole('region', {
         name: 'Agenda diaria por profesional, desplazable horizontalmente'
@@ -648,7 +670,9 @@ describe('CalendarContainer - vista inicial y preferencia', () => {
     ]
 
     render(<CalendarContainer />)
-    fireEvent.click(screen.getByRole('button', { name: 'Lista' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Otras vistas' }), {
+      target: { value: 'list' }
+    })
 
     expect(within(eventCard('Pia Pendiente')).getByTestId('agenda-event-status')).toHaveTextContent(
       /^Pendiente$/
@@ -690,13 +714,8 @@ describe('CalendarContainer - vista inicial y preferencia', () => {
     window.localStorage.setItem('shifty.agenda.view:adm-1', 'week')
     setPhone(true)
     const { unmount } = render(<CalendarContainer />)
-    expect(screen.getByRole('button', { name: 'Agenda del día' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
-    fireEvent.change(screen.getByRole('combobox', { name: 'Vista de agenda' }), {
-      target: { value: 'month' }
-    })
+    expect(screen.getByRole('button', { name: 'Día' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Mes' }))
     expect(window.localStorage.getItem('shifty.agenda.view:adm-1')).toBe('week')
     unmount()
 
@@ -760,16 +779,16 @@ describe('CalendarContainer - agenda diaria de entrada', () => {
   it('permite elegir otra fecha con un control accesible y vuelve a consultar un solo día', () => {
     render(<CalendarContainer />)
 
-    const datePicker = screen.getByLabelText('Otra fecha')
+    const datePicker = screen.getByLabelText(/Otra fecha/)
     fireEvent.change(datePicker, { target: { value: '2026-09-22' } })
 
-    expect(screen.getAllByText('martes 22 de septiembre de 2026')).toHaveLength(2)
+    expect(screen.getAllByText('martes 22 de septiembre de 2026')).toHaveLength(1)
     expect(mockAgendaRanges.at(-1)).toEqual(['2026-09-22', '2026-09-22'])
   })
 
   it('actualiza Hoy y Mañana al volver a la pestaña sin mover una fecha elegida', () => {
     render(<CalendarContainer />)
-    const datePicker = screen.getByLabelText('Otra fecha') as HTMLInputElement
+    const datePicker = screen.getByLabelText(/Otra fecha/) as HTMLInputElement
     fireEvent.change(datePicker, { target: { value: '2026-09-24' } })
 
     jest.setSystemTime(new Date('2026-09-21T03:15:00.000Z'))
