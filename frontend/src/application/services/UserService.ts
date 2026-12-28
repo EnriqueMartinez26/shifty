@@ -7,8 +7,8 @@ import { UserRole } from '../../domain/value-objects/UserRole'
 import apiClient from '../../infrastructure/http/client'
 import { HttpUserRepository } from '../../infrastructure/repositories/HttpUserRepository'
 import {
-  clientPhoneDigits,
   clientPhoneSearchTerm,
+  isSameClientIdentity,
   matchClientPhone,
   type ClientPhoneMatch
 } from '../../shared/utils/clientPhone'
@@ -26,10 +26,10 @@ export interface ClientCandidate {
   isActive: boolean
   match: ClientPhoneMatch
   /**
-   * Mismos digitos que lo tipeado: el alta usa una ficha asi aunque no se la
-   * elija. Con otro prefijo (54, 9, 0, 15) crearia una nueva.
+   * El alta usa esta ficha aunque no se la elija (`isSameClientIdentity`): no
+   * se puede cargar como otro cliente.
    */
-  sameDigits: boolean
+  sameIdentity: boolean
 }
 
 export interface ClientPhoneMatches {
@@ -127,7 +127,7 @@ export class UserService extends BaseService<User> {
           email: displayableEmail(email),
           isActive: user.isActive,
           match,
-          sameDigits: clientPhoneDigits(user.phone) === clientPhoneDigits(phone)
+          sameIdentity: isSameClientIdentity(phone, user.phone)
         }
       ]
     })

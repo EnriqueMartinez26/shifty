@@ -46,8 +46,8 @@ export const useAppointmentClient = (onClientChange: () => void) => {
     search,
     /** Hay fichas con ese telefono y falta decir cual es, o que no es ninguna. */
     mustChoose,
-    /** Con los mismos digitos el servidor usa la ficha igual: no puede ser otro. */
-    canBeNewClient: mustChoose && !samePhone.some((candidate) => candidate.sameDigits),
+    /** Si para el servidor es el mismo telefono, usa esa ficha: no puede ser otro. */
+    canBeNewClient: mustChoose && !samePhone.some((candidate) => candidate.sameIdentity),
     missing: [
       !selected && !isValidClientPhone(phone) && 'teléfono',
       search.status === 'searching' && 'terminar de buscar el teléfono',

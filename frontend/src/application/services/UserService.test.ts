@@ -200,7 +200,7 @@ describe('UserService', () => {
 
       const { candidates } = await service.findClientsByPhone('11 5555-0001')
 
-      expect(candidates.map(({ id, match, sameDigits }) => [id, match, sameDigits])).toEqual([
+      expect(candidates.map(({ id, match, sameIdentity }) => [id, match, sameIdentity])).toEqual([
         ['misma', 'same', false],
         ['con-simbolos', 'same', false],
         ['ilegible', 'partial', false]
@@ -212,14 +212,18 @@ describe('UserService', () => {
         email: null,
         isActive: true,
         match: 'same',
-        sameDigits: false
+        sameIdentity: false
       })
 
       const exacta = await service.findClientsByPhone('5491155550001')
-      expect(exacta.candidates.filter(({ sameDigits }) => sameDigits).map(({ id }) => id)).toEqual([
-        'misma',
-        'con-simbolos'
-      ])
+      expect(
+        exacta.candidates.filter(({ sameIdentity }) => sameIdentity).map(({ id }) => id)
+      ).toEqual(['misma', 'con-simbolos'])
+
+      const nacional = await service.findClientsByPhone('011 15 5555-0001')
+      expect(
+        nacional.candidates.filter(({ sameIdentity }) => sameIdentity).map(({ id }) => id)
+      ).toEqual(['misma', 'con-simbolos'])
     })
 
     it('una pagina llena se informa como recortada', async () => {

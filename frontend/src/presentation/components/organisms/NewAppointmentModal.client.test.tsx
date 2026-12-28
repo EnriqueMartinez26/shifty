@@ -38,7 +38,7 @@ const ana: ClientCandidate = {
   email: 'ana@example.com',
   isActive: true,
   match: 'same',
-  sameDigits: false
+  sameIdentity: false
 }
 const beto: ClientCandidate = {
   ...ana,
@@ -264,11 +264,11 @@ describe('NewAppointmentModal: cliente por telefono', () => {
       expect(crear()).toBeDisabled()
     })
 
-    it('con los mismos digitos no se ofrece "otro": el servidor usa esa ficha igual', async () => {
+    it('si el servidor lo lee como el mismo telefono no se ofrece "otro": el servidor usa esa ficha igual', async () => {
       mockBuscar.mockResolvedValue(
         encontrados(
-          { ...ana, sameDigits: true, phone: '+54 9 11 5555-0001' },
-          { ...beto, match: 'same', sameDigits: true }
+          { ...ana, sameIdentity: true, phone: '+54 9 11 5555-0001' },
+          { ...beto, match: 'same', sameIdentity: true }
         )
       )
       abrir()
