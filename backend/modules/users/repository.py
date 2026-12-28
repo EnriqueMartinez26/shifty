@@ -3,10 +3,11 @@
 import re
 from typing import Any, cast
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from core.panel_phone import panel_phone_forms, panel_phone_key
 from core.security import hash_password_async
 from core.validation import normalize_client_phone
 from infrastructure.persistence.patch import apply_patch
@@ -27,19 +28,61 @@ _LIKE_ESCAPE = "\\"
 _PHONE_SEPARATORS = re.compile(r"[\s\-\(\)\+]")
 # Los mismos separadores en SQL. ``replace`` anda igual en Postgres y SQLite;
 # los dos ultimos son los espacios "duros" que trae un telefono pegado.
-_SQL_PHONE_SEPARATORS = (" ", "-", "(", ")", "+", "\t", "\u00a0", "\u202f")
+_SQL_PHONE_SEPARATORS = (" ", "-", "(", ")", "+", ".", "\t", "\u00a0", "\u202f")
+# Primer entero del advisory lock del telefono de un cliente. Los otros: 7001
+# (jobs de pagos) y 0x5348 (billing); los de un solo argumento (fiado) viven en
+# otro espacio.
+_CLIENT_PHONE_LOCK_NAMESPACE = 7002
 
 
 def phone_digits(column: Any) -> ColumnElement[str]:
     """El telefono guardado sin separadores, para comparar digitos.
 
     Hay fichas cargadas desde Usuarios con el telefono como se tipeo. No es
-    condicion de indice: usarlo SIEMPRE junto a ``users.store_id``. No iguala
-    54, 9, 0 ni 15, como ``normalize_client_phone``.
+    condicion de indice: usarlo SIEMPRE junto a ``users.store_id``. Que numeros
+    son el mismo lo dice ``core.panel_phone``.
     """
     for separator in _SQL_PHONE_SEPARATORS:
         column = func.replace(column, separator, "")
     return cast(ColumnElement[str], column)
+
+
+async def clients_with_phone(
+    db: AsyncSession, store_id: str, phone: str, *, exclude_id: str | None = None
+) -> list[User]:
+    """Fichas de cliente de la tienda con ese telefono (``core.panel_phone``);
+    a lo sumo 2: alcanza para saber si hay una o es ambiguo.
+
+    Primero toma el lock de (tienda, telefono), hasta el commit o el rollback:
+    quien despues crea o edita la ficha no compite con otra alta del PANEL,
+    aunque el numero venga con otro formato. El lock va en su propia sentencia;
+    dentro del SELECT, la foto de los datos seria anterior a la espera. Se toma
+    ANTES que el de la ficha y el del profesional. En SQLite (tests) no hay lock.
+
+    El portal y la lista de espera crean clientes sin este lock: contra ellos
+    queda ``uq_users_client_phone_per_store``, que compara el texto guardado.
+    """
+    if db.bind and db.bind.dialect.name == "postgresql":
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(:namespace, hashtext(:clave))"),
+            {
+                "namespace": _CLIENT_PHONE_LOCK_NAMESPACE,
+                "clave": f"{store_id}:{panel_phone_key(phone)}",
+            },
+        )
+    query = (
+        select(User)
+        .where(
+            User.store_id == store_id,
+            User.role == UserRole.CLIENT,
+            phone_digits(User.phone).in_(panel_phone_forms(phone)),
+        )
+        .order_by(User.id)
+        .limit(2)
+    )
+    if exclude_id is not None:
+        query = query.where(User.id != exclude_id)
+    return list((await db.execute(query)).scalars().all())
 
 
 def _client_phone(phone: str) -> str:
@@ -64,7 +107,7 @@ def _like_contains(texto: str) -> str:
 def user_search_condition(q: str, *, by_phone: bool = True) -> ColumnElement[bool]:
     """Nombre que contiene ``q`` (sin distinguir mayusculas) o, si ``q`` es un
     telefono (digitos y separadores, 2 o mas digitos), telefono que contiene
-    esos digitos (FF-20, F4-03).
+    esos digitos (FF-20, F4-03) o es el mismo celular escrito de otra forma.
 
     ``ILIKE`` no es leakproof: bajo RLS nunca es condicion de indice. La
     consulta queda acotada por ``users.store_id`` (igualdad leakproof sobre
@@ -86,7 +129,11 @@ def user_search_condition(q: str, *, by_phone: bool = True) -> ColumnElement[boo
     ]
     digitos = _PHONE_SEPARATORS.sub("", q)
     if by_phone and len(digitos) >= 2 and digitos.isdigit():
-        condiciones.append(phone_digits(User.phone).like(f"%{digitos}%"))
+        guardado = phone_digits(User.phone)
+        condiciones.append(guardado.like(f"%{digitos}%"))
+        formas = panel_phone_forms(digitos)
+        if len(formas) > 1:
+            condiciones.append(guardado.in_(formas))
     return or_(*condiciones)
 
 

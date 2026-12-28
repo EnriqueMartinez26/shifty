@@ -41,7 +41,7 @@ from modules.services.selection import NO_EXTRA_SERVICES, ExtraServices
 from modules.staff.model import Staff, StaffBlock, StaffServiceModel
 from modules.stores.model import Store
 from modules.users.model import User, UserRole
-from modules.users.repository import phone_digits
+from modules.users.repository import clients_with_phone
 
 # Los clientes creados en el booking publico NO inician sesion (login/reset les
 # esta negado), asi que su hash de password nunca se verifica. Se computa UNA
@@ -1010,24 +1010,14 @@ class PublicRepository:
         return result.scalar_one_or_none()
 
     async def clients_with_phone_digits(self, store_id: str, phone: str) -> list[User]:
-        """Fichas cuyo telefono guardado tiene esos digitos, primero la que lo
-        guarda igual (a lo sumo 2: alcanza para saber si hay una o es ambiguo).
+        """Fichas con ese telefono, con el lock que ordena las altas del panel
+        (``clients_with_phone``).
 
         SOLO para el panel. El portal y el OTP buscan por igualdad exacta:
         sumar esto a uno solo de esos caminos dejaria que un codigo mandado a
         otra casilla abra los turnos del cliente real.
         """
-        result = await self.db.execute(
-            select(User)
-            .where(
-                User.store_id == store_id,
-                User.role == UserRole.CLIENT,
-                phone_digits(User.phone) == phone,
-            )
-            .order_by((User.phone == phone).desc(), User.id)
-            .limit(2)
-        )
-        return list(result.scalars().all())
+        return await clients_with_phone(self.db, store_id, phone)
 
     async def get_client_appointments(
         self, client_id: str, store_id: str, *, limit: int
