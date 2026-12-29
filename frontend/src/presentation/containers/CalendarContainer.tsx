@@ -244,6 +244,13 @@ export const CalendarContainer: React.FC = () => {
   // efecto que copie el bloqueo al formulario (regla 27).
   const [blockToEdit, setBlockToEdit] = useState<EditableBlock | null>(null)
   const [rescheduleTarget, setRescheduleTarget] = useState<ReschedulableAppointment | null>(null)
+  const focusAgendaAfterReschedule = useRef(false)
+
+  useEffect(() => {
+    if (rescheduleTarget !== null || !focusAgendaAfterReschedule.current) return
+    focusAgendaAfterReschedule.current = false
+    document.querySelector<HTMLElement>('[data-agenda-detail-focus-toolbar]')?.focus()
+  }, [rescheduleTarget])
 
   const rangeStart = useMemo(() => {
     if (activeView === 'daily' || activeView === 'day' || activeView === 'list') return selectedDate
@@ -836,6 +843,8 @@ export const CalendarContainer: React.FC = () => {
           isAdmin={canReleaseAppointments}
           onClose={() => setRescheduleTarget(null)}
           onDone={(text) => {
+            focusAgendaAfterReschedule.current = true
+            setDetailAppointmentId(null)
             setRescheduleTarget(null)
             setMessage(text)
           }}
