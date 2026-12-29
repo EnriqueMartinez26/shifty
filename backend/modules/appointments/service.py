@@ -24,6 +24,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from core.availability_cache import AvailabilityCacheClient, invalidate_availability
 from core.database import _apply_tenant_context
 from core.db_errors import is_concurrency_conflict
+from core.panel_phone import panel_phone_key
 from core.roles import STORE_MANAGERS, require_roles
 from core.utils import ensure_utc_aware, now_utc
 from core.uow import AbstractUnitOfWork
@@ -71,6 +72,7 @@ from modules.services.selection import rescheduled_duration
 from modules.staff.model import Staff, StaffBlock
 from modules.stores.model import Store
 from modules.users.model import User
+from modules.users.repository import client_phone_text
 from modules.waitlist.events import EVENT_SLOT_RELEASED, slot_released_payload
 
 if TYPE_CHECKING:
@@ -317,22 +319,33 @@ class AppointmentService:
     async def _panel_client(
         self, repo: PublicRepository, store_id: str, data: ClientBookingPayload
     ) -> User:
-        """La ficha del turno: la elegida; si no, la de esos digitos; si no hay,
-        una nueva.
+        """La ficha del turno: la elegida; si no, la unica con ese telefono; si
+        no hay, una nueva.
 
-        Hay fichas guardadas con simbolos (cargadas desde Usuarios): sin
-        mirarlas, el alta repetia al cliente. Con dos posibles no se elige por
-        nadie. La de digitos exactos gana, como en el portal.
+        Que telefonos son el mismo lo dice ``core.panel_phone``. Con dos fichas
+        posibles no se elige por nadie, tampoco la de digitos exactos. La
+        elegida tiene que ser de ese telefono: si no, el turno quedaria a
+        nombre de una persona con el numero de otra.
         """
+        phone = data["client_phone"]
         client_id = data.get("client_id")
         if client_id:
             chosen = await repo.get_client_by_id(store_id, client_id)
             if chosen is None:
                 raise ResourceNotFoundException("Cliente", client_id)
+            stored = client_phone_text(chosen.phone or "")
+            if panel_phone_key(stored) != panel_phone_key(phone):
+                raise AppException(
+                    message=(
+                        "El teléfono no es el del cliente elegido. "
+                        "Volvé a buscarlo y elegilo de nuevo."
+                    ),
+                    http_status=HTTPStatus.CONFLICT,
+                    error_code="CLIENT_PHONE_MISMATCH",
+                )
             return chosen
-        phone = data["client_phone"]
         matches = await repo.clients_with_phone_digits(store_id, phone)
-        if matches and (len(matches) == 1 or matches[0].phone == phone):
+        if len(matches) == 1:
             return matches[0]
         if matches:
             raise AppException(

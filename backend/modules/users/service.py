@@ -14,13 +14,20 @@ pero codigo equivocado hasta AUD2-B3-10 (2026-09-20).
 
 from __future__ import annotations
 
+from http import HTTPStatus
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from modules.users.model import User
-from modules.users.repository import UserRepository
+from core.exceptions import AppException
+from modules.users.model import User, UserRole
+from modules.users.repository import (
+    UserRepository,
+    _valor_de_rol,
+    client_phone_text,
+    clients_with_phone,
+)
 
 
 class UserService:
@@ -29,6 +36,8 @@ class UserService:
         self.repo = UserRepository(db)
 
     async def create(self, data: dict[str, Any], store_id: str | None) -> User:
+        if store_id and _valor_de_rol(data.get("role")) == UserRole.CLIENT.value:
+            await self._reject_taken_phone(store_id, data.get("phone"))
         try:
             user = await self.repo.create(data, store_id)
             await self.db.commit()
@@ -41,6 +50,19 @@ class UserService:
         return user
 
     async def update(self, user: User, data: dict[str, Any]) -> User:
+        rol_anterior = _valor_de_rol(user.role)
+        rol = _valor_de_rol(data.get("role")) or rol_anterior
+        telefono = data["phone"] if "phone" in data else user.phone
+        # Solo si cambia: con dos fichas repetidas de antes, editar el nombre de
+        # una tiene que seguir andando.
+        if (
+            user.store_id
+            and rol == UserRole.CLIENT.value
+            and (telefono != user.phone or rol != rol_anterior)
+        ):
+            await self._reject_taken_phone(
+                user.store_id, telefono, exclude_id=str(user.id)
+            )
         try:
             updated = await self.repo.update(user, data)
             await self.db.commit()
@@ -55,6 +77,22 @@ class UserService:
             raise
         await self.db.refresh(updated)
         return updated
+
+    async def _reject_taken_phone(
+        self, store_id: str, phone: str | None, *, exclude_id: str | None = None
+    ) -> None:
+        """Otro cliente de la tienda ya tiene ese telefono, quiza con otro
+        formato. El lock que toma la busqueda queda hasta el commit: sin esto,
+        Usuarios y el alta de un turno a la vez dejaban dos fichas."""
+        digits = client_phone_text(phone or "")
+        if not digits.isdigit():
+            return  # No se lee como un telefono: no identifica a nadie.
+        if await clients_with_phone(self.db, store_id, digits, exclude_id=exclude_id):
+            raise AppException(
+                message="Ya hay un cliente con ese teléfono.",
+                http_status=HTTPStatus.CONFLICT,
+                error_code="RESOURCE_CONFLICT",
+            )
 
     async def soft_delete(self, user: User) -> None:
         await self.repo.soft_delete(user)
