@@ -303,6 +303,31 @@ describe('AgendaEventPill: vista mes compacta', () => {
     if (!card) throw new Error('Falta la tarjeta')
     expect(hasFixedTimeColumn(card)).toBe(true)
   })
+
+  it('da ancho completo a estado y acciones en tarjetas no diarias', () => {
+    render(
+      <AgendaEventPill event={appointment} actions={<button type="button">Reprogramar</button>} />
+    )
+
+    expect(screen.getByTestId('agenda-event-status-row')).toHaveClass('col-span-2')
+    const actionRow = screen.getByTestId('agenda-event-actions').parentElement
+    expect(actionRow).toHaveClass('col-span-2')
+    expect(screen.getByTestId('agenda-event-actions')).toHaveClass('whitespace-nowrap')
+  })
+
+  it('conserva estado y acciones en la columna de datos de la fila diaria', () => {
+    render(
+      <AgendaEventPill
+        event={appointment}
+        interactiveRow
+        onViewDetails={jest.fn()}
+        actions={<button type="button">Reprogramar</button>}
+      />
+    )
+
+    expect(screen.getByTestId('agenda-event-status-row')).not.toHaveClass('col-span-2')
+    expect(screen.getByTestId('agenda-event-actions').parentElement).not.toHaveClass('col-span-2')
+  })
 })
 
 describe('AgendaEventPill: columna horaria', () => {

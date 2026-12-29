@@ -84,7 +84,9 @@ const StatusBadge: React.FC<StatusBadgeProps> = ({ status, style, compact }) => 
       }}
     >
       <Icon aria-hidden="true" size={compact ? 12 : 14} className="hidden flex-shrink-0 md:block" />
-      <span className="min-w-0 break-words">{bookingStatusLabel(status)}</span>
+      <span className={`min-w-0 ${compact ? 'break-words' : 'whitespace-nowrap'}`}>
+        {bookingStatusLabel(status)}
+      </span>
     </p>
   )
 }
@@ -192,73 +194,86 @@ const CompactBody: React.FC<PillBodyProps> = ({ event, style }) => (
 
 /** Lista y semana: columna horaria extendida junto a datos y acciones del turno. */
 const FullBody: React.FC<
-  PillBodyProps & { isNext: boolean; actionRow: React.ReactNode; dense?: boolean }
-> = ({ event, style, isNext, actionRow, dense = false }) => (
-  <div className="grid min-w-0 grid-cols-[3.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 sm:grid-cols-[5rem_minmax(0,1fr)] sm:gap-x-3 sm:gap-y-2">
-    <div
-      data-testid="agenda-event-time-column"
-      className={`${actionRow ? 'row-span-2' : ''} flex min-w-0 flex-col items-center border-r pr-2 ${
-        isNext ? 'justify-start pt-1' : 'justify-center'
-      }`}
-      style={{ borderColor: colors2000s.border.light }}
-    >
-      <p
-        data-testid="agenda-event-time"
-        className="flex flex-col items-center gap-1 text-sm font-bold leading-tight tabular-nums text-[color:var(--agenda-time-text)] sm:text-base md:font-black md:text-[color:var(--agenda-status-text)]"
+  PillBodyProps & { isNext: boolean; actionRow: React.ReactNode; dailyInteractive?: boolean }
+> = ({ event, style, isNext, actionRow, dailyInteractive = false }) => {
+  const statusRow =
+    event.type === 'block' ? null : (
+      <div
+        data-testid="agenda-event-status-row"
+        className={dailyInteractive ? 'mt-1 sm:mt-2' : 'col-span-2 min-w-0 mt-2'}
       >
-        {formatArgentinaTime(toInstantIso(event.startsAt))}
-        <br />
-        {formatArgentinaTime(toInstantIso(event.endsAt))}
-      </p>
-      {isNext && (
-        <strong
-          className="mt-1 rounded-[4px] px-1.5 py-0.5 text-[11px] font-black leading-tight"
-          style={{
-            background: colors2000s.status.warning.bg,
-            color: colors2000s.status.warning.text
-          }}
+        <div
+          className={`flex min-w-0 flex-wrap items-center gap-x-2 ${dailyInteractive ? 'gap-y-0.5 sm:gap-y-1' : 'gap-y-1'}`}
         >
-          Próximo
-        </strong>
-      )}
-    </div>
-    <div className="min-w-0">
-      <p
-        className={`min-w-0 break-words leading-tight ${dense ? 'text-base font-bold sm:text-xl sm:font-black' : 'text-lg font-black sm:text-xl'}`}
-        style={{ color: colors2000s.text.primary }}
+          <StatusBadge status={event.status} style={style} compact={false} />
+          {event.type === 'appointment' && (
+            <ChargeStatusBadge status={event.charge?.paymentStatus} compact={false} />
+          )}
+        </div>
+      </div>
+    )
+
+  return (
+    <div className="grid min-w-0 grid-cols-[3.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 sm:grid-cols-[5rem_minmax(0,1fr)] sm:gap-x-3 sm:gap-y-2">
+      <div
+        data-testid="agenda-event-time-column"
+        className={`${dailyInteractive && actionRow ? 'row-span-2' : ''} flex min-w-0 flex-col items-center border-r pr-2 ${
+          isNext ? 'justify-start pt-1' : 'justify-center'
+        }`}
+        style={{ borderColor: colors2000s.border.light }}
       >
-        {event.title}
-      </p>
-      <p
-        className={`mt-1 break-words leading-tight ${dense ? 'text-[13px] font-medium sm:text-base sm:font-bold' : 'text-sm font-bold sm:text-base'}`}
-        style={{ color: colors2000s.text.primary }}
-      >
-        {event.subtitle} · {event.staffName}
-      </p>
-      {event.type !== 'block' && event.addonsLabel && (
         <p
-          className="mt-1 break-words text-sm font-bold leading-tight"
-          style={{ color: colors2000s.text.secondary }}
+          data-testid="agenda-event-time"
+          className="flex flex-col items-center gap-1 text-sm font-bold leading-tight tabular-nums text-[color:var(--agenda-time-text)] sm:text-base md:font-black md:text-[color:var(--agenda-status-text)]"
         >
-          + {event.addonsLabel}
+          {formatArgentinaTime(toInstantIso(event.startsAt))}
+          <br />
+          {formatArgentinaTime(toInstantIso(event.endsAt))}
         </p>
-      )}
-      <div className={dense ? 'mt-1 sm:mt-2' : 'mt-2'}>
-        {event.type !== 'block' && (
-          <div
-            className={`flex min-w-0 flex-wrap items-center gap-x-2 ${dense ? 'gap-y-0.5 sm:gap-y-1' : 'gap-y-1'}`}
+        {isNext && (
+          <strong
+            className="mt-1 rounded-[4px] px-1.5 py-0.5 text-[11px] font-black leading-tight"
+            style={{
+              background: colors2000s.status.warning.bg,
+              color: colors2000s.status.warning.text
+            }}
           >
-            <StatusBadge status={event.status} style={style} compact={false} />
-            {event.type === 'appointment' && (
-              <ChargeStatusBadge status={event.charge?.paymentStatus} compact={false} />
-            )}
-          </div>
+            Próximo
+          </strong>
         )}
       </div>
+      <div className="min-w-0">
+        <p
+          className={`min-w-0 break-words leading-tight ${dailyInteractive ? 'text-base font-bold sm:text-xl sm:font-black' : 'text-lg font-black sm:text-xl'}`}
+          style={{ color: colors2000s.text.primary }}
+        >
+          {event.title}
+        </p>
+        <p
+          className={`mt-1 break-words leading-tight ${dailyInteractive ? 'text-[13px] font-medium sm:text-base sm:font-bold' : 'text-sm font-bold sm:text-base'}`}
+          style={{ color: colors2000s.text.primary }}
+        >
+          {event.subtitle} · {event.staffName}
+        </p>
+        {event.type !== 'block' && event.addonsLabel && (
+          <p
+            className="mt-1 break-words text-sm font-bold leading-tight"
+            style={{ color: colors2000s.text.secondary }}
+          >
+            + {event.addonsLabel}
+          </p>
+        )}
+        {dailyInteractive && statusRow}
+      </div>
+      {!dailyInteractive && statusRow}
+      {actionRow && (
+        <div className={`${dailyInteractive ? 'col-start-2' : 'col-span-2'} min-w-0`}>
+          {actionRow}
+        </div>
+      )}
     </div>
-    {actionRow && <div className="col-start-2 min-w-0">{actionRow}</div>}
-  </div>
-)
+  )
+}
 
 /**
  * Pastilla de un evento en las vistas semana, mes y lista (F11c-08). Solo
@@ -292,7 +307,7 @@ export const AgendaEventPill: React.FC<AgendaEventPillProps> = ({
   const actionRow = canRenderActions ? (
     <div
       data-testid="agenda-event-actions"
-      className={`flex min-w-0 flex-wrap items-center gap-2 ${compact ? 'mt-2' : ''}`}
+      className={`flex min-w-0 flex-wrap items-center gap-2 ${compact ? 'mt-2' : ''} ${isInteractiveRow ? '' : 'whitespace-nowrap'}`}
     >
       {onViewDetails && !isInteractiveRow && (
         <button
@@ -348,7 +363,13 @@ export const AgendaEventPill: React.FC<AgendaEventPillProps> = ({
             <div
               className={`min-w-0 flex-1 ${hasMobileDailyDetailStrip ? 'flex items-center px-2 py-2' : ''}`}
             >
-              <FullBody event={event} style={style} isNext={isNext} actionRow={null} dense />
+              <FullBody
+                event={event}
+                style={style}
+                isNext={isNext}
+                actionRow={null}
+                dailyInteractive
+              />
             </div>
             {hasMobileDailyDetailStrip ? (
               <span
