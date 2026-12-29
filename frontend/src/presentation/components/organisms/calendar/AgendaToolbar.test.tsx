@@ -77,6 +77,27 @@ describe('AgendaToolbar', () => {
     expect(handlers.onDateChange).toHaveBeenCalledWith('2026-09-20')
   })
 
+  it('abre el selector nativo desde el control de fecha visible en el layout móvil', () => {
+    renderToolbar({ mobile: true })
+    const datePicker = screen.getByLabelText(/Otra fecha/)
+    const showPicker = jest.fn()
+    Object.defineProperty(datePicker, 'showPicker', { configurable: true, value: showPicker })
+
+    fireEvent.click(screen.getByRole('button', { name: /Elegir fecha/ }))
+
+    expect(showPicker).toHaveBeenCalledTimes(1)
+  })
+
+  it('expone un input nativo visible y enfocado si el navegador no ofrece showPicker', () => {
+    renderToolbar({ mobile: true })
+    const datePicker = screen.getByLabelText(/Otra fecha/)
+
+    fireEvent.click(screen.getByRole('button', { name: /Elegir fecha/ }))
+
+    expect(datePicker).not.toHaveClass('sr-only')
+    expect(datePicker).toHaveFocus()
+  })
+
   it('shows an unambiguous compact date and retains Today away from today', () => {
     render(
       <AgendaToolbar
@@ -223,11 +244,9 @@ describe('AgendaToolbar: controles naranjas canonicos', () => {
   it('mantiene el borde neutro de los controles vecinos en reposo para la fecha móvil', () => {
     renderToolbar({ view: 'daily', mobile: true })
     const input = screen.getByLabelText('Otra fecha: martes 15 de septiembre de 2026')
-    const date = input.closest('label')
+    const date = input.closest('[data-testid="agenda-mobile-date-control"]')
     expect(date).not.toBeNull()
-    expect((date as HTMLLabelElement | null)?.style.border).toBe(
-      `1px solid ${colors2000s.border.light}`
-    )
+    expect((date as HTMLElement | null)?.style.border).toBe(`1px solid ${colors2000s.border.light}`)
     expect(date).toHaveClass('rounded-md')
     expect(date).toHaveClass('focus-within:outline', 'focus-within:outline-2')
     expect(input).toHaveAttribute('type', 'date')

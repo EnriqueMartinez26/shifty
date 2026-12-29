@@ -49,6 +49,76 @@ interface AgendaToolbarProps {
   readOnlyReason?: string | null
 }
 
+interface MobileDateControlProps {
+  selectedDate: Date
+  onDateChange: (dateKey: string) => void
+}
+
+const MobileDateControl: React.FC<MobileDateControlProps> = ({ selectedDate, onDateChange }) => {
+  const inputRef = React.useRef<HTMLInputElement>(null)
+  const [showNativeInput, setShowNativeInput] = React.useState(false)
+
+  const openDatePicker = () => {
+    const input = inputRef.current
+    if (!input) return
+
+    const nativeDateInput = input as HTMLInputElement & { showPicker?: () => void }
+    if (typeof nativeDateInput.showPicker === 'function') {
+      try {
+        nativeDateInput.showPicker()
+        return
+      } catch {
+        // Si el navegador rechaza el picker, se muestra y enfoca el input nativo.
+      }
+    }
+
+    setShowNativeInput(true)
+    input.focus()
+  }
+
+  return (
+    <div
+      data-testid="agenda-mobile-date-control"
+      className="relative flex min-h-12 min-w-0 flex-1 items-center justify-center rounded-md px-1 text-sm font-bold tracking-tight focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--color-brand-accent)] sm:text-sm"
+      style={{
+        ...fieldStyle,
+        border: `1px solid ${colors2000s.border.light}`,
+        boxShadow: 'none'
+      }}
+    >
+      {!showNativeInput && (
+        <button
+          type="button"
+          aria-label={`Elegir fecha: ${formatAgendaDateLabel(format(selectedDate, 'yyyy-MM-dd'))}`}
+          onClick={openDatePicker}
+          className="flex min-h-12 w-full items-center justify-center whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
+        >
+          {compactAgendaDateLabel(format(selectedDate, 'yyyy-MM-dd'))}
+        </button>
+      )}
+      <input
+        ref={inputRef}
+        aria-label={`Otra fecha: ${formatAgendaDateLabel(format(selectedDate, 'yyyy-MM-dd'))}`}
+        type="date"
+        value={format(selectedDate, 'yyyy-MM-dd')}
+        onChange={(event) => {
+          onDateChange(event.target.value)
+          setShowNativeInput(false)
+        }}
+        tabIndex={showNativeInput ? 0 : -1}
+        className={
+          showNativeInput
+            ? 'min-h-12 min-w-0 w-full rounded px-1 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]'
+            : 'sr-only'
+        }
+        style={
+          showNativeInput ? { color: colors2000s.text.primary, background: 'white' } : undefined
+        }
+      />
+    </div>
+  )
+}
+
 /**
  * Cabecera de la agenda (F11c-08): titulo, navegacion de fechas, vistas y
  * turno nuevo. Solo pinta; el salto de cada flecha lo decide el contenedor.
@@ -140,28 +210,7 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
         <ChevronLeft size={20} className="text-gray-600" />
       </button>
       {mobileList ? (
-        <label
-          className="relative flex min-h-12 min-w-0 flex-1 items-center justify-center rounded-md px-1 text-sm font-bold tracking-tight focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--color-brand-accent)] sm:text-sm"
-          style={{
-            ...fieldStyle,
-            border: `1px solid ${colors2000s.border.light}`,
-            boxShadow: 'none'
-          }}
-        >
-          <span className="sr-only">
-            {formatAgendaDateLabel(format(selectedDate, 'yyyy-MM-dd'))}
-          </span>
-          <span aria-hidden="true" className="whitespace-nowrap">
-            {compactAgendaDateLabel(format(selectedDate, 'yyyy-MM-dd'))}
-          </span>
-          <input
-            aria-label={`Otra fecha: ${formatAgendaDateLabel(format(selectedDate, 'yyyy-MM-dd'))}`}
-            type="date"
-            value={format(selectedDate, 'yyyy-MM-dd')}
-            onChange={(event) => onDateChange(event.target.value)}
-            className="sr-only"
-          />
-        </label>
+        <MobileDateControl selectedDate={selectedDate} onDateChange={onDateChange} />
       ) : (
         <div className="min-w-0 flex-1 px-1 text-center sm:flex-initial sm:min-w-[200px] sm:px-6">
           <p
