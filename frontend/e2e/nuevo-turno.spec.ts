@@ -129,6 +129,27 @@ test('un cliente conocido se encuentra con otro formato y no se duplica su ficha
   await expect(dialogo).toBeHidden()
   await expect(page.getByRole('button', { name: 'Nuevo turno' })).toBeFocused()
 
+  // 2026-12-29: un margen heredado de la Agenda (`space-y-*`) achicaba el fondo
+  // del detalle y dejaba una franja clara al pie de la pantalla.
+  await page.getByLabel(/^Otra fecha/).fill(pasadoManana())
+  await page
+    .getByRole('article')
+    .filter({ hasText: cliente })
+    .getByRole('button', { name: 'Ver turno' })
+    .click()
+  const detalle = page.getByRole('dialog', { name: cliente })
+  for (const [width, height] of [
+    [320, 640],
+    [390, 400],
+    [1280, 900]
+  ] as const) {
+    await page.setViewportSize({ width, height })
+    await expect(detalle).toBeInViewport({ ratio: 1 })
+    const fondo = await detalle.locator('..').boundingBox()
+    expect(fondo, `fondo del detalle a ${width}`).toEqual({ x: 0, y: 0, width, height })
+  }
+  await page.screenshot({ path: testInfo.outputPath('detalle-fondo.png') })
+
   const fichas = await request.get(`${apiUrl}/users/`, {
     headers,
     params: { role: 'client', q: abonado }

@@ -108,8 +108,10 @@ export const AgendaAppointmentDetail: React.FC<AgendaAppointmentDetailProps> = (
   const endsAt = toInstantIso(event.endsAt)
 
   return (
+    // m-0: la Agenda separa a sus hijos con `space-y-*` y ese margen, en un
+    // elemento fijo, deja una franja sin oscurecer al pie de la pantalla.
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-6"
+      className="fixed inset-0 z-50 m-0 flex items-center justify-center bg-black/60 p-3 sm:p-6"
       onMouseDown={(mouseEvent) => {
         if (mouseEvent.target === mouseEvent.currentTarget) onClose()
       }}
