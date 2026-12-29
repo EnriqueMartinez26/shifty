@@ -4,13 +4,13 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import type { ClientCandidate, ClientPhoneMatches } from '@application/services/UserService'
 
-import { ForbiddenError, NetworkError } from '@shared/errors'
+import { ConflictError, ForbiddenError, NetworkError } from '@shared/errors'
 
 import { NewAppointmentModal } from './NewAppointmentModal'
 
 const mockBuscar = jest.fn()
 const mockCrearTurno = jest.fn()
-let mockUser = { public_id: 'u-1', role: 'store_admin' }
+let mockUser = { public_id: 'u-1', store_id: 's-1', role: 'store_admin' }
 
 jest.mock('@application/services/UserService', () => ({
   userService: { findClientsByPhone: (...args: unknown[]) => mockBuscar(...args) as unknown }
@@ -37,8 +37,8 @@ const ana: ClientCandidate = {
   phone: '5491155550001',
   email: 'ana@example.com',
   isActive: true,
-  match: 'same',
-  sameIdentity: false
+  match: 'likely',
+  phoneDigits: '5491155550001'
 }
 const beto: ClientCandidate = {
   ...ana,
@@ -52,14 +52,16 @@ const encontrados = (...candidates: ClientCandidate[]): ClientPhoneMatches => ({
   truncated: false
 })
 
-const abrir = (props: { isProfessional?: boolean } = {}) =>
-  render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
+const abrir = (props: { isProfessional?: boolean } = {}) => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const pantalla = () => (
+    <QueryClientProvider client={queryClient}>
       <NewAppointmentModal onClose={jest.fn()} {...props} />
     </QueryClientProvider>
   )
+  const { rerender } = render(pantalla())
+  return () => rerender(pantalla())
+}
 const telefono = () => screen.getByLabelText('Teléfono')
 const nombre = () => screen.getByLabelText<HTMLInputElement>('Nombre del cliente')
 const escribir = (value: string) => fireEvent.change(telefono(), { target: { value } })
@@ -72,7 +74,7 @@ const dejarDeTipear = async () => {
 describe('NewAppointmentModal: cliente por telefono', () => {
   beforeEach(() => {
     jest.useFakeTimers()
-    mockUser = { public_id: 'u-1', role: 'store_admin' }
+    mockUser = { public_id: 'u-1', store_id: 's-1', role: 'store_admin' }
     mockBuscar.mockReset()
     mockCrearTurno.mockReset().mockResolvedValue('appt-1')
   })
@@ -112,7 +114,7 @@ describe('NewAppointmentModal: cliente por telefono', () => {
     abrir()
     escribir('1155550001')
     await dejarDeTipear()
-    expect(screen.getByText(/Coincidencia parcial/)).toBeInTheDocument()
+    expect(screen.getByText(/Teléfono parecido/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Beto Ruiz/ }))
 
     escribir('1155550009')
@@ -184,7 +186,7 @@ describe('NewAppointmentModal: cliente por telefono', () => {
   })
 
   it.each(['receptionist', 'professional'])('%s no dispara la busqueda', async (role) => {
-    mockUser = { public_id: 'u-2', role }
+    mockUser = { public_id: 'u-2', store_id: 's-1', role }
     abrir({ isProfessional: role === 'professional' })
     escribir('1155550001')
     await dejarDeTipear()
@@ -231,7 +233,7 @@ describe('NewAppointmentModal: cliente por telefono', () => {
       expect(crear()).not.toBeDisabled()
     })
 
-    it('con el mismo telefono hay que elegir la ficha o decir que es otro', async () => {
+    it('si puede ser el mismo telefono hay que elegir la ficha o decir que es otro', async () => {
       mockBuscar.mockResolvedValue(encontrados(ana))
       abrir()
       escribir('1155550001')
@@ -264,17 +266,31 @@ describe('NewAppointmentModal: cliente por telefono', () => {
       expect(crear()).toBeDisabled()
     })
 
-    it('si el servidor lo lee como el mismo telefono no se ofrece "otro": el servidor usa esa ficha igual', async () => {
+    it('con el mismo telefono no se ofrece "otro": el servidor usa esa ficha igual', async () => {
+      mockBuscar.mockResolvedValue(encontrados({ ...ana, match: 'same' }))
+      abrir()
+      escribir('5491155550001')
+      await dejarDeTipear()
+      completarTurno()
+
+      expect(screen.getByText(/ya es de un cliente. Elegilo para seguir/)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Es otro cliente' })).not.toBeInTheDocument()
+      expect(crear()).toBeDisabled()
+    })
+
+    it('con dos fichas del mismo telefono no se crea sin elegir, ni la de texto exacto', async () => {
       mockBuscar.mockResolvedValue(
         encontrados(
-          { ...ana, sameIdentity: true, phone: '+54 9 11 5555-0001' },
-          { ...beto, match: 'same', sameIdentity: true }
+          { ...ana, match: 'same' },
+          { ...beto, match: 'same', phone: '011 15 5555-0001' }
         )
       )
       abrir()
       escribir('5491155550001')
       await dejarDeTipear()
       expect(screen.getByText(/Hay más de un cliente con ese teléfono/)).toBeInTheDocument()
+      expect(screen.getAllByText(/Mismo teléfono/)).toHaveLength(2)
+      expect(crear()).toBeDisabled()
       expect(screen.queryByRole('button', { name: 'Es otro cliente' })).not.toBeInTheDocument()
 
       fireEvent.click(screen.getByRole('button', { name: /Beto Ruiz/ }))
@@ -285,7 +301,9 @@ describe('NewAppointmentModal: cliente por telefono', () => {
     })
 
     it('una ficha con un telefono que el alta no acepta se puede usar igual', async () => {
-      mockBuscar.mockResolvedValue(encontrados({ ...ana, phone: '011.5555.0001' }))
+      mockBuscar.mockResolvedValue(
+        encontrados({ ...ana, phone: '011.5555.0001', phoneDigits: '01155550001' })
+      )
       abrir()
       escribir('01155550001')
       await dejarDeTipear()
@@ -296,9 +314,116 @@ describe('NewAppointmentModal: cliente por telefono', () => {
       await waitFor(() => expect(mockCrearTurno).toHaveBeenCalled())
       expect(mockCrearTurno.mock.calls[0]?.[0]).toMatchObject({ client_phone: '01155550001' })
     })
+
+    it('una ficha con un interno no se puede elegir, y dice donde corregirla', async () => {
+      mockBuscar.mockResolvedValue(
+        encontrados({ ...ana, match: 'partial', phone: '5555-0001 int 2', phoneDigits: null })
+      )
+      abrir()
+      escribir('55550001')
+      await dejarDeTipear()
+
+      expect(screen.getByRole('button', { name: /Ana Gómez/ })).toBeDisabled()
+      expect(screen.getByText(/corregí su teléfono en Usuarios/)).toBeInTheDocument()
+    })
   })
 
+  describe('las fichas cambiaron desde la busqueda (2026-12-29)', () => {
+    const conflicto = (errorCode: string) =>
+      new ConflictError('Las fichas cambiaron.', { errorCode, statusCode: 409 })
+
+    it('CLIENT_PHONE_MISMATCH suelta la ficha y vuelve a buscar, sin perder el turno', async () => {
+      mockBuscar.mockResolvedValue(encontrados({ ...ana, match: 'same' }))
+      mockCrearTurno.mockRejectedValue(conflicto('CLIENT_PHONE_MISMATCH'))
+      abrir()
+      escribir('5491155550001')
+      await dejarDeTipear()
+      fireEvent.click(screen.getByRole('button', { name: /Ana Gómez/ }))
+      completarTurno()
+      mockBuscar.mockResolvedValue(encontrados({ ...beto, match: 'same' }))
+      fireEvent.click(crear())
+      await dejarDeTipear()
+
+      expect(screen.getByRole('alert')).toHaveTextContent('Las fichas cambiaron.')
+      expect(screen.queryByText(/Cliente elegido/)).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Ana Gómez/ })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /Beto Ruiz/ })).toBeInTheDocument()
+      expect(screen.getByLabelText<HTMLInputElement>('Hora').value).toBe('10:00')
+      expect(mockCrearTurno).toHaveBeenCalledTimes(1)
+    })
+
+    it('CLIENT_PHONE_AMBIGUOUS vuelve a buscar y pide elegir', async () => {
+      mockBuscar.mockResolvedValueOnce(encontrados())
+      mockCrearTurno.mockRejectedValue(conflicto('CLIENT_PHONE_AMBIGUOUS'))
+      abrir()
+      escribir('5491155550001')
+      await dejarDeTipear()
+      completarTurno()
+      mockBuscar.mockResolvedValue(
+        encontrados({ ...ana, match: 'same' }, { ...beto, match: 'same' })
+      )
+      fireEvent.click(crear())
+      await dejarDeTipear()
+
+      expect(screen.getByText(/Hay más de un cliente con ese teléfono/)).toBeInTheDocument()
+      expect(crear()).toBeDisabled()
+    })
+
+    it('quien no puede buscar no busca tampoco despues del conflicto', async () => {
+      mockUser = { public_id: 'u-2', store_id: 's-1', role: 'receptionist' }
+      mockCrearTurno.mockRejectedValue(conflicto('CLIENT_PHONE_AMBIGUOUS'))
+      abrir()
+      escribir('5491155550001')
+      completarTurno()
+      fireEvent.click(crear())
+      await dejarDeTipear()
+
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+      expect(mockBuscar).not.toHaveBeenCalled()
+    })
+  })
+
+  it.each([
+    ['otra tienda', { public_id: 'u-9', store_id: 's-2', role: 'store_admin' }],
+    ['otro usuario de la tienda', { public_id: 'u-9', store_id: 's-1', role: 'store_admin' }]
+  ])(
+    '%s con el mismo telefono: solo ve lo suyo, responda cuando responda la otra',
+    async (_c, b) => {
+      let responderA: (value: ClientPhoneMatches) => void = () => undefined
+      mockBuscar.mockReturnValueOnce(new Promise((resolve) => (responderA = resolve)))
+      const actualizar = abrir()
+      escribir('5491155550001')
+      await dejarDeTipear()
+
+      mockUser = b
+      mockBuscar.mockResolvedValue(encontrados(beto))
+      actualizar()
+      await dejarDeTipear()
+      await act(async () => {
+        responderA(encontrados(ana))
+        await jest.advanceTimersByTimeAsync(10)
+      })
+      expect(screen.getByRole('button', { name: /Beto Ruiz/ })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Ana Gómez/ })).not.toBeInTheDocument()
+
+      mockUser = { public_id: 'u-1', store_id: 's-1', role: 'receptionist' }
+      actualizar()
+      expect(screen.queryByRole('button', { name: /Beto Ruiz/ })).not.toBeInTheDocument()
+    }
+  )
+
   describe('a donde van los avisos', () => {
+    it('una busqueda recortada no asegura que el cliente sea nuevo', async () => {
+      mockBuscar.mockResolvedValue({ candidates: [], truncated: true })
+      abrir()
+      escribir('1155550001')
+      await dejarDeTipear()
+
+      expect(screen.getByText(/Hay demasiadas coincidencias/)).toBeInTheDocument()
+      expect(screen.getByText(/Si ya es cliente, los avisos van/)).toBeInTheDocument()
+      expect(screen.queryByText(/Sin email, el cliente no recibe/)).not.toBeInTheDocument()
+    })
+
     it('manda el email tipeado, y borrarlo vuelve al de la ficha', async () => {
       mockBuscar.mockResolvedValue(encontrados(ana))
       abrir()

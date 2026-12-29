@@ -48,6 +48,12 @@ const SelectedClient: React.FC<{ client: ClientCandidate; onClear: () => void }>
   </div>
 )
 
+const MATCH_LABELS: Record<ClientCandidate['match'], string> = {
+  same: 'Mismo teléfono',
+  likely: 'Puede ser el mismo teléfono',
+  partial: 'Teléfono parecido'
+}
+
 const Candidates: React.FC<{
   candidates: ClientCandidate[]
   onSelect: (candidate: ClientCandidate) => void
@@ -58,26 +64,32 @@ const Candidates: React.FC<{
         <button
           type="button"
           onClick={() => onSelect(candidate)}
+          disabled={!candidate.phoneDigits}
           className={`${appointmentSecondaryButtonClass} w-full text-left`}
           style={buttonStyles2000s.default}
         >
           <span className="block break-words font-black">{displayName(candidate)}</span>
           <span className="block break-words" style={{ color: colors2000s.text.secondary }}>
-            {candidate.phone} ·{' '}
-            {candidate.match === 'same' ? 'Mismo teléfono' : 'Coincidencia parcial'}
+            {candidate.phone} · {MATCH_LABELS[candidate.match]}
             {!candidate.isActive && ' · Inactivo'}
           </span>
+          {!candidate.phoneDigits && (
+            <span className="block">Para elegirlo, corregí su teléfono en Usuarios.</span>
+          )}
         </button>
       </li>
     ))}
   </ul>
 )
 
-const resultMessage = ({ search, mustChoose, canBeNewClient }: AppointmentClient): string => {
+const resultMessage = ({
+  search,
+  mustChoose,
+  canBeNewClient,
+  isAmbiguous
+}: AppointmentClient): string => {
+  if (isAmbiguous) return 'Hay más de un cliente con ese teléfono. Elegí cuál es.'
   if (mustChoose) {
-    if (search.candidates.filter((candidate) => candidate.match === 'same').length > 1) {
-      return 'Hay más de un cliente con ese teléfono. Elegí cuál es.'
-    }
     return canBeNewClient
       ? 'Ese teléfono parece ser de un cliente. Elegilo, o confirmá que es otro.'
       : 'Ese teléfono ya es de un cliente. Elegilo para seguir.'

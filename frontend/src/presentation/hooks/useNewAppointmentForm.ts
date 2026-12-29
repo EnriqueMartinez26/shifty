@@ -4,7 +4,7 @@ import { format } from 'date-fns'
 
 import type { CreateBookingInput } from '@domain/repositories/IBookingRepository'
 
-import { getErrorMessage, getHttpStatus } from '@shared/errors/getErrorMessage'
+import { getErrorCode, getErrorMessage, getHttpStatus } from '@shared/errors/getErrorMessage'
 import { argentinaLocalToUtcIso, formatArgentinaTime } from '@shared/utils/argentinaTime'
 import { isValidClientPhone } from '@shared/utils/clientPhone'
 import { createUuid } from '@shared/utils/uuid'
@@ -27,13 +27,16 @@ interface NewAppointmentFormOptions {
   isProfessional: boolean
 }
 
+/** Las fichas cambiaron desde la busqueda; el servidor no escribio nada. */
+const CLIENT_CONFLICT_CODES = new Set(['CLIENT_PHONE_MISMATCH', 'CLIENT_PHONE_AMBIGUOUS'])
+
 /**
  * Envio del alta con idempotencia por intento: un reintento con los MISMOS
  * datos (respuesta perdida, 409 transitorio) reusa la clave y el backend
  * devuelve el turno ya creado; si el formulario cambio, clave nueva, porque
  * reusarla devolveria el turno viejo cacheado en vez de crear el pedido.
  */
-const useNewAppointmentSubmit = (onClose: () => void) => {
+const useNewAppointmentSubmit = (onClose: () => void, onClientConflict: () => void) => {
   const createAppointment = useCreateAppointment()
   const [error, setError] = useState<string | null>(null)
   // Sin respuesta o con un 5xx el turno pudo quedar creado igual.
@@ -59,6 +62,7 @@ const useNewAppointmentSubmit = (onClose: () => void) => {
       setError(getErrorMessage(err, 'No se pudo crear el turno.'))
       const status = getHttpStatus(err) ?? 0
       setMayExist(status === 0 || status >= 500)
+      if (CLIENT_CONFLICT_CODES.has(getErrorCode(err) ?? '')) onClientConflict()
     } finally {
       isSubmittingRef.current = false
     }
@@ -91,7 +95,7 @@ export const useNewAppointmentForm = ({
   const services = useManagedServices()
   const staff = useManagedStaff()
   const availability = useAgendaAvailability(serviceId, date)
-  const { submit, error, mayExist, loading } = useNewAppointmentSubmit(onClose)
+  const { submit, error, mayExist, loading } = useNewAppointmentSubmit(onClose, client.searchAgain)
   const { requestClose, confirmDialog } = useGuardedClose({
     busy: loading,
     dirty:
@@ -166,10 +170,13 @@ export const useNewAppointmentForm = ({
     notice: appointmentNotice({
       typedEmail: email,
       selected: client.selected,
-      isKnownToBeNew: client.search.status === 'done' && !client.mustChoose,
+      isKnownToBeNew:
+        client.search.status === 'done' && !client.search.truncated && !client.mustChoose,
       isUnknown:
         isValidClientPhone(client.phone) &&
-        (!client.canSearch || ['forbidden', 'error'].includes(client.search.status)),
+        (!client.canSearch ||
+          client.search.truncated ||
+          ['forbidden', 'error'].includes(client.search.status)),
       isPast: isPastSchedule(date, time)
     }),
     error,

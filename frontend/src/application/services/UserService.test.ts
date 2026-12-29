@@ -200,10 +200,10 @@ describe('UserService', () => {
 
       const { candidates } = await service.findClientsByPhone('11 5555-0001')
 
-      expect(candidates.map(({ id, match, sameIdentity }) => [id, match, sameIdentity])).toEqual([
-        ['misma', 'same', false],
-        ['con-simbolos', 'same', false],
-        ['ilegible', 'partial', false]
+      expect(candidates.map(({ id, match }) => [id, match])).toEqual([
+        ['misma', 'likely'],
+        ['con-simbolos', 'likely'],
+        ['ilegible', 'partial']
       ])
       expect(candidates[0]).toEqual({
         id: 'misma',
@@ -211,19 +211,16 @@ describe('UserService', () => {
         phone: '5491155550001',
         email: null,
         isActive: true,
-        match: 'same',
-        sameIdentity: false
+        match: 'likely',
+        phoneDigits: '5491155550001'
       })
 
-      const exacta = await service.findClientsByPhone('5491155550001')
-      expect(
-        exacta.candidates.filter(({ sameIdentity }) => sameIdentity).map(({ id }) => id)
-      ).toEqual(['misma', 'con-simbolos'])
-
       const nacional = await service.findClientsByPhone('011 15 5555-0001')
-      expect(
-        nacional.candidates.filter(({ sameIdentity }) => sameIdentity).map(({ id }) => id)
-      ).toEqual(['misma', 'con-simbolos'])
+      expect(nacional.candidates.map(({ id, match }) => [id, match])).toEqual([
+        ['misma', 'same'],
+        ['con-simbolos', 'same'],
+        ['ilegible', 'partial']
+      ])
     })
 
     it('una pagina llena se informa como recortada', async () => {

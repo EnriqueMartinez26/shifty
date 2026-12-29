@@ -28,8 +28,9 @@ export const useAppointmentClient = (onClientChange: () => void) => {
   const search = useClientPhoneSearch(phone, canSearch && selected === null)
 
   const samePhone = search.candidates.filter((candidate) => candidate.match === 'same')
+  const mayBeNew = search.candidates.some((candidate) => candidate.match === 'likely')
   const isNewClient = newClientDigits === clientPhoneDigits(phone)
-  const mustChoose = !selected && samePhone.length > 0 && !isNewClient
+  const mustChoose = !selected && (samePhone.length > 0 || (mayBeNew && !isNewClient))
 
   const release = () => {
     if (!selected) return
@@ -44,10 +45,12 @@ export const useAppointmentClient = (onClientChange: () => void) => {
     selected,
     canSearch,
     search,
-    /** Hay fichas con ese telefono y falta decir cual es, o que no es ninguna. */
+    /** Hay fichas que son o pueden ser de ese telefono y falta decir cual. */
     mustChoose,
-    /** Si para el servidor es el mismo telefono, usa esa ficha: no puede ser otro. */
-    canBeNewClient: mustChoose && !samePhone.some((candidate) => candidate.sameIdentity),
+    /** Con el mismo telefono el servidor usa esa ficha: no puede ser otro. */
+    canBeNewClient: mustChoose && samePhone.length === 0,
+    /** Mas de una ficha con ese telefono: sin elegir, el servidor lo rechaza. */
+    isAmbiguous: samePhone.length > 1,
     missing: [
       !selected && !isValidClientPhone(phone) && 'teléfono',
       search.status === 'searching' && 'terminar de buscar el teléfono',
@@ -57,8 +60,7 @@ export const useAppointmentClient = (onClientChange: () => void) => {
     payload: {
       // El de una ficha puede pasar el tope del alta; el servidor usa el guardado.
       client_name: selected ? name.trim().slice(0, MAX_CLIENT_NAME) : name.trim(),
-      // Una ficha puede tener simbolos que el alta no acepta: viajan los digitos.
-      client_phone: selected ? selected.phone.replace(/\D/g, '') : phone.trim(),
+      client_phone: phone.trim(),
       client_id: selected?.id
     },
     setName,
@@ -68,12 +70,19 @@ export const useAppointmentClient = (onClientChange: () => void) => {
       release()
     },
     select: (candidate: ClientCandidate) => {
+      if (!candidate.phoneDigits) return
       setSelected(candidate)
-      setPhone(candidate.phone)
+      // Una ficha puede tener simbolos que el alta no acepta: van los digitos.
+      setPhone(candidate.phoneDigits)
       if (candidate.name) setName(candidate.name)
       onClientChange()
     },
     clearSelection: release,
+    /** El servidor vio otras fichas que esta pantalla: se vuelve a buscar. */
+    searchAgain: () => {
+      release()
+      search.retry()
+    },
     confirmNewClient: () => setNewClientDigits(clientPhoneDigits(phone))
   }
 }

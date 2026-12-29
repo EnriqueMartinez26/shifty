@@ -6,13 +6,13 @@ import type { CreateUserInput } from '../../domain/use-cases/user/CreateUserUseC
 import { UserRole } from '../../domain/value-objects/UserRole'
 import apiClient from '../../infrastructure/http/client'
 import { HttpUserRepository } from '../../infrastructure/repositories/HttpUserRepository'
-import {
-  clientPhoneSearchTerm,
-  isSameClientIdentity,
-  matchClientPhone,
-  type ClientPhoneMatch
-} from '../../shared/utils/clientPhone'
+import { clientPhoneSearchTerm } from '../../shared/utils/clientPhone'
 import { displayableEmail } from '../../shared/utils/deliverableEmail'
+import {
+  matchClientPhone,
+  storedPhoneDigits,
+  type ClientPhoneMatch
+} from '../../shared/utils/panelPhone'
 import { createUserSchema } from '../validators/user.validators'
 
 /** Lo minimo de una ficha para elegirla al cargar un turno. */
@@ -24,12 +24,13 @@ export interface ClientCandidate {
   /** Solo una casilla real; el email tecnico (`.noreply`) sale como null. */
   email: string | null
   isActive: boolean
-  match: ClientPhoneMatch
   /**
-   * El alta usa esta ficha aunque no se la elija (`isSameClientIdentity`): no
-   * se puede cargar como otro cliente.
+   * `same`: el alta usa esta ficha aunque no se la elija, asi que no se puede
+   * cargar como otro cliente. Los demas son sugerencias.
    */
-  sameIdentity: boolean
+  match: ClientPhoneMatch
+  /** Lo que viaja al elegirla; null si el alta la rechaza (ver `storedPhoneDigits`). */
+  phoneDigits: string | null
 }
 
 export interface ClientPhoneMatches {
@@ -127,15 +128,14 @@ export class UserService extends BaseService<User> {
           email: displayableEmail(email),
           isActive: user.isActive,
           match,
-          sameIdentity: isSameClientIdentity(phone, user.phone)
+          phoneDigits: storedPhoneDigits(user.phone)
         }
       ]
     })
     return {
-      candidates: [
-        ...candidates.filter((candidate) => candidate.match === 'same'),
-        ...candidates.filter((candidate) => candidate.match === 'partial')
-      ],
+      candidates: (['same', 'likely', 'partial'] as const).flatMap((match) =>
+        candidates.filter((candidate) => candidate.match === match)
+      ),
       truncated: users.length >= CLIENT_PHONE_SEARCH_LIMIT
     }
   }
