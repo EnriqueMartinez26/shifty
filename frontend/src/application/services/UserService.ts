@@ -99,8 +99,8 @@ export class UserService extends BaseService<User> {
   }
 
   /**
-   * Finds the store's clients whose phone matches what the user typed, exact
-   * matches first. Inactive clients are included: booking with their phone
+   * Finds the store's clients whose phone matches what the user typed, the
+   * same phone first. Inactive clients are included: booking with their phone
    * uses their record. Only store admins may call it (403 for the rest).
    *
    * @param phone Phone as typed, in any format.

@@ -53,7 +53,10 @@ const encontrados = (...candidates: ClientCandidate[]): ClientPhoneMatches => ({
 })
 
 const abrir = (props: { isProfessional?: boolean } = {}) => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  // El staleTime de la app (main.tsx): la busqueda no puede heredarlo.
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } }
+  })
   const pantalla = () => (
     <QueryClientProvider client={queryClient}>
       <NewAppointmentModal onClose={jest.fn()} {...props} />
@@ -323,7 +326,8 @@ describe('NewAppointmentModal: cliente por telefono', () => {
       escribir('55550001')
       await dejarDeTipear()
 
-      expect(screen.getByRole('button', { name: /Ana Gómez/ })).toBeDisabled()
+      expect(screen.getByText('Ana Gómez')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Ana Gómez/ })).not.toBeInTheDocument()
       expect(screen.getByText(/corregí su teléfono en Usuarios/)).toBeInTheDocument()
     })
   })

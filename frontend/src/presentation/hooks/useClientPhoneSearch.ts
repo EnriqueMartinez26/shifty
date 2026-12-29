@@ -52,7 +52,8 @@ export const useClientPhoneSearch = (phone: string, enabled: boolean): ClientPho
     enabled: active && settled,
     staleTime: 0,
     gcTime: 0,
-    refetchOnWindowFocus: false
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false
   })
 
   const status = ((): ClientSearchStatus => {

@@ -54,6 +54,16 @@ const MATCH_LABELS: Record<ClientCandidate['match'], string> = {
   partial: 'Teléfono parecido'
 }
 
+const CandidateInfo: React.FC<{ candidate: ClientCandidate }> = ({ candidate }) => (
+  <>
+    <span className="block break-words font-black">{displayName(candidate)}</span>
+    <span className="block break-words" style={{ color: colors2000s.text.secondary }}>
+      {candidate.phone} · {MATCH_LABELS[candidate.match]}
+      {!candidate.isActive && ' · Inactivo'}
+    </span>
+  </>
+)
+
 const Candidates: React.FC<{
   candidates: ClientCandidate[]
   onSelect: (candidate: ClientCandidate) => void
@@ -61,22 +71,21 @@ const Candidates: React.FC<{
   <ul className="max-h-60 space-y-2 overflow-y-auto" aria-label="Clientes encontrados">
     {candidates.map((candidate) => (
       <li key={candidate.id}>
-        <button
-          type="button"
-          onClick={() => onSelect(candidate)}
-          disabled={!candidate.phoneDigits}
-          className={`${appointmentSecondaryButtonClass} w-full text-left`}
-          style={buttonStyles2000s.default}
-        >
-          <span className="block break-words font-black">{displayName(candidate)}</span>
-          <span className="block break-words" style={{ color: colors2000s.text.secondary }}>
-            {candidate.phone} · {MATCH_LABELS[candidate.match]}
-            {!candidate.isActive && ' · Inactivo'}
-          </span>
-          {!candidate.phoneDigits && (
-            <span className="block">Para elegirlo, corregí su teléfono en Usuarios.</span>
-          )}
-        </button>
+        {candidate.phoneDigits ? (
+          <button
+            type="button"
+            onClick={() => onSelect(candidate)}
+            className={`${appointmentSecondaryButtonClass} w-full text-left`}
+            style={buttonStyles2000s.default}
+          >
+            <CandidateInfo candidate={candidate} />
+          </button>
+        ) : (
+          <div className="px-4 py-2 text-sm" style={{ color: colors2000s.text.primary }}>
+            <CandidateInfo candidate={candidate} />
+            Para elegirlo, corregí su teléfono en Usuarios.
+          </div>
+        )}
       </li>
     ))}
   </ul>
