@@ -16,7 +16,8 @@ jest.mock('@presentation/hooks/useManagedStaff', () => ({
   useManagedStaff: () => ({ data: [] })
 }))
 jest.mock('@presentation/hooks/useCalendarAgenda', () => ({
-  useCreateAppointment: () => ({ mutateAsync: mockCrearTurno, isPending: mockPending })
+  useCreateAppointment: () => ({ mutateAsync: mockCrearTurno, isPending: mockPending }),
+  useRefreshAgenda: () => jest.fn()
 }))
 jest.mock('@presentation/hooks/useAgendaAvailability', () => ({
   useAgendaAvailability: () => ({ data: undefined, isFetching: false, isError: false })
@@ -26,6 +27,7 @@ jest.mock('@presentation/hooks/useClientPhoneSearch', () => ({
     status: 'idle',
     candidates: [],
     truncated: false,
+    sameUnresolved: false,
     retry: jest.fn()
   })
 }))

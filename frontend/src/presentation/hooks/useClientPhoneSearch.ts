@@ -20,6 +20,7 @@ interface ClientPhoneSearch {
   status: ClientSearchStatus
   candidates: ClientCandidate[]
   truncated: boolean
+  sameUnresolved: boolean
   retry: () => void
 }
 
@@ -67,6 +68,7 @@ export const useClientPhoneSearch = (phone: string, enabled: boolean): ClientPho
     status,
     candidates: status === 'done' ? (query.data?.candidates ?? []) : [],
     truncated: status === 'done' && Boolean(query.data?.truncated),
+    sameUnresolved: status === 'done' && Boolean(query.data?.sameUnresolved),
     retry: () => {
       if (active) void query.refetch()
     }

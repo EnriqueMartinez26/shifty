@@ -22,7 +22,8 @@ jest.mock('@presentation/hooks/useManagedStaff', () => ({
   useManagedStaff: () => ({ data: [] })
 }))
 jest.mock('@presentation/hooks/useCalendarAgenda', () => ({
-  useCreateAppointment: () => ({ mutateAsync: mockCrearTurno, isPending: false })
+  useCreateAppointment: () => ({ mutateAsync: mockCrearTurno, isPending: false }),
+  useRefreshAgenda: () => jest.fn()
 }))
 jest.mock('@presentation/hooks/useAgendaAvailability', () => ({
   useAgendaAvailability: () => ({ data: [], isFetching: false, isError: false })
@@ -49,7 +50,13 @@ const beto: ClientCandidate = {
 }
 const encontrados = (...candidates: ClientCandidate[]): ClientPhoneMatches => ({
   candidates,
-  truncated: false
+  truncated: false,
+  sameUnresolved: false
+})
+const sinResolver = (...candidates: ClientCandidate[]): ClientPhoneMatches => ({
+  candidates,
+  truncated: true,
+  sameUnresolved: true
 })
 
 const abrir = (props: { isProfessional?: boolean } = {}) => {
@@ -269,6 +276,59 @@ describe('NewAppointmentModal: cliente por telefono', () => {
       expect(crear()).toBeDisabled()
     })
 
+    it.each([
+      ['con una ficha que puede ser', sinResolver(ana)],
+      ['con telefonos parecidos', sinResolver({ ...beto, match: 'partial' })],
+      ['sin ninguna a la vista', sinResolver()]
+    ])('sin saber si hay una ficha con ese telefono no se crea: %s', async (_c, resultado) => {
+      // 2026-12-30: con mas de 50 coincidencias la ficha exacta quedaba afuera
+      // de la lista, se ofrecia "Es otro cliente" y el servidor la usaba igual.
+      mockBuscar.mockResolvedValue(resultado)
+      abrir()
+      escribir('5550001')
+      await dejarDeTipear()
+      completarTurno()
+
+      expect(screen.queryByRole('button', { name: 'Es otro cliente' })).not.toBeInTheDocument()
+      expect(
+        screen.getByText(/No podemos saber si ese teléfono ya es de un cliente/)
+      ).toBeInTheDocument()
+      expect(crear()).toBeDisabled()
+
+      mockBuscar.mockResolvedValue(encontrados())
+      escribir('11 5555-0001')
+      await dejarDeTipear()
+      expect(crear()).not.toBeDisabled()
+    })
+
+    it('haber dicho que es otro no alcanza si despues no se puede saber', async () => {
+      mockBuscar.mockResolvedValueOnce(encontrados(ana))
+      mockCrearTurno.mockRejectedValue(
+        new ConflictError('x', { errorCode: 'CLIENT_PHONE_AMBIGUOUS', statusCode: 409 })
+      )
+      abrir()
+      escribir('1155550001')
+      await dejarDeTipear()
+      fireEvent.click(screen.getByRole('button', { name: 'Es otro cliente' }))
+      completarTurno()
+      mockBuscar.mockResolvedValue(sinResolver(ana))
+      fireEvent.click(crear())
+      await dejarDeTipear()
+
+      expect(crear()).toBeDisabled()
+    })
+
+    it('sin resolver se puede elegir una ficha de la lista', async () => {
+      mockBuscar.mockResolvedValue(sinResolver(beto))
+      abrir()
+      escribir('5550001')
+      await dejarDeTipear()
+      completarTurno()
+      fireEvent.click(screen.getByRole('button', { name: /Beto Ruiz/ }))
+
+      expect(crear()).not.toBeDisabled()
+    })
+
     it('con el mismo telefono no se ofrece "otro": el servidor usa esa ficha igual', async () => {
       mockBuscar.mockResolvedValue(encontrados({ ...ana, match: 'same' }))
       abrir()
@@ -418,7 +478,7 @@ describe('NewAppointmentModal: cliente por telefono', () => {
 
   describe('a donde van los avisos', () => {
     it('una busqueda recortada no asegura que el cliente sea nuevo', async () => {
-      mockBuscar.mockResolvedValue({ candidates: [], truncated: true })
+      mockBuscar.mockResolvedValue({ ...encontrados(), truncated: true })
       abrir()
       escribir('1155550001')
       await dejarDeTipear()

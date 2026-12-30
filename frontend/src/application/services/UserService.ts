@@ -6,7 +6,7 @@ import type { CreateUserInput } from '../../domain/use-cases/user/CreateUserUseC
 import { UserRole } from '../../domain/value-objects/UserRole'
 import apiClient from '../../infrastructure/http/client'
 import { HttpUserRepository } from '../../infrastructure/repositories/HttpUserRepository'
-import { clientPhoneSearchTerm } from '../../shared/utils/clientPhone'
+import { clientPhoneDigits, clientPhoneSearchTerm } from '../../shared/utils/clientPhone'
 import { displayableEmail } from '../../shared/utils/deliverableEmail'
 import {
   matchClientPhone,
@@ -37,6 +37,8 @@ export interface ClientPhoneMatches {
   candidates: ClientCandidate[]
   /** El servidor lleno la pagina: puede haber mas coincidencias sin mostrar. */
   truncated: boolean
+  /** Ni preguntando por el numero entero se sabe si falta una ficha `same`. */
+  sameUnresolved: boolean
 }
 
 const CLIENT_PHONE_SEARCH_LIMIT = 50
@@ -107,15 +109,20 @@ export class UserService extends BaseService<User> {
    * @param signal Cancels the request (react-query passes its own).
    */
   async findClientsByPhone(phone: string, signal?: AbortSignal): Promise<ClientPhoneMatches> {
-    const users = await this.listUsers(
-      {
-        q: clientPhoneSearchTerm(phone),
-        role: 'client',
-        limit: CLIENT_PHONE_SEARCH_LIMIT,
-        includeInactive: true
-      },
-      signal
-    )
+    const search = (q: string) =>
+      this.listUsers(
+        { q, role: 'client', limit: CLIENT_PHONE_SEARCH_LIMIT, includeInactive: true },
+        signal
+      )
+    const isFull = (page: User[]) => page.length >= CLIENT_PHONE_SEARCH_LIMIT
+    const term = clientPhoneSearchTerm(phone)
+    const digits = clientPhoneDigits(phone)
+    const page = await search(term)
+    // Con la pagina llena, la ficha de ese mismo telefono pudo quedar afuera y
+    // el alta la usaria igual. Con el numero entero el servidor devuelve todas
+    // las formas de ese telefono (`panel_phone_forms`), las que mira el alta.
+    const exact = isFull(page) && digits !== term ? await search(digits) : page
+    const users = [...new Map([...exact, ...page].map((user) => [user.id, user])).values()]
     const candidates = users.flatMap((user): ClientCandidate[] => {
       const match = user.phone ? matchClientPhone(phone, user.phone) : null
       if (!user.phone || !match) return []
@@ -136,7 +143,8 @@ export class UserService extends BaseService<User> {
       candidates: (['same', 'likely', 'partial'] as const).flatMap((match) =>
         candidates.filter((candidate) => candidate.match === match)
       ),
-      truncated: users.length >= CLIENT_PHONE_SEARCH_LIMIT
+      truncated: isFull(page),
+      sameUnresolved: isFull(exact)
     }
   }
 

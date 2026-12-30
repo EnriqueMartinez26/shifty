@@ -32,6 +32,10 @@ export const useAppointmentClient = (onClientChange: () => void) => {
   const isNewClient = newClientDigits === clientPhoneDigits(phone)
   const mustChoose = !selected && (samePhone.length > 0 || (mayBeNew && !isNewClient))
 
+  // Sin ver la ficha de ese telefono no se puede decir que no existe: el alta la
+  // usaria sin avisar.
+  const isUnresolved = !selected && search.sameUnresolved
+
   const release = () => {
     if (!selected) return
     if (selected.name) setName('')
@@ -47,14 +51,17 @@ export const useAppointmentClient = (onClientChange: () => void) => {
     search,
     /** Hay fichas que son o pueden ser de ese telefono y falta decir cual. */
     mustChoose,
+    /** No se sabe si hay una ficha con ese telefono: no se crea sin elegir. */
+    isUnresolved,
     /** Con el mismo telefono el servidor usa esa ficha: no puede ser otro. */
-    canBeNewClient: mustChoose && samePhone.length === 0,
+    canBeNewClient: mustChoose && samePhone.length === 0 && !isUnresolved,
     /** Mas de una ficha con ese telefono: sin elegir, el servidor lo rechaza. */
     isAmbiguous: samePhone.length > 1,
     missing: [
       !selected && !isValidClientPhone(phone) && 'teléfono',
       search.status === 'searching' && 'terminar de buscar el teléfono',
       mustChoose && 'elegir el cliente',
+      isUnresolved && !mustChoose && 'teléfono completo',
       !name.trim() && 'nombre'
     ],
     payload: {

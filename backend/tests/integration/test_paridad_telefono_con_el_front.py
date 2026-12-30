@@ -22,7 +22,11 @@ from core.security import hash_password
 from core.validation import normalize_client_phone
 from modules.stores.model import Store
 from modules.users.model import User, UserRole
-from modules.users.repository import client_phone_text, clients_with_phone
+from modules.users.repository import (
+    UserRepository,
+    client_phone_text,
+    clients_with_phone,
+)
 
 _UTILS = Path(__file__).resolve().parents[3] / "frontend" / "src" / "shared" / "utils"
 
@@ -58,11 +62,17 @@ async def test_misma_identidad(
     )
     await test_session.flush()
 
-    fichas = await clients_with_phone(
-        test_session, store.id, normalize_client_phone(caso["typed"])
-    )
+    tipeado = normalize_client_phone(caso["typed"])
+    fichas = await clients_with_phone(test_session, store.id, tipeado)
 
     assert bool(fichas) is caso["same"]
+    if caso["same"]:
+        # 2026-12-30: con la lista recortada, el panel pregunta por el numero
+        # entero para saber si falta esa ficha: tiene que ver la que usa el alta.
+        vistas = await UserRepository(test_session).get_all(
+            store.id, only_active=False, role=UserRole.CLIENT.value, q=tipeado
+        )
+        assert fichas == vistas
 
 
 @pytest.mark.parametrize("caso", CASOS["ficha"], ids=lambda caso: caso["caso"])

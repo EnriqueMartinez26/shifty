@@ -187,7 +187,7 @@ describe('UserService', () => {
         { q: '550001', role: 'client', limit: 50, includeInactive: true },
         signal
       )
-      expect(result).toEqual({ candidates: [], truncated: false })
+      expect(result).toEqual({ candidates: [], truncated: false, sameUnresolved: false })
     })
 
     it('devuelve lo minimo, el mismo telefono primero, y nunca el email tecnico', async () => {
@@ -229,6 +229,42 @@ describe('UserService', () => {
       )
 
       expect((await service.findClientsByPhone('1155550001')).truncated).toBe(true)
+    })
+
+    describe('una pagina llena no prueba que el telefono sea nuevo (2026-12-30)', () => {
+      const pagina = Array.from({ length: 50 }, (_, i) => client(`c-${i}`, '5493415550001'))
+
+      it('pregunta por el numero entero y encuentra la ficha que quedo afuera', async () => {
+        mockRepository.list.mockImplementation(({ q }: { q?: string }) =>
+          Promise.resolve(q === '550001' ? pagina : [client('oculta', '0111555550001')])
+        )
+        const { signal } = new AbortController()
+
+        const result = await service.findClientsByPhone('+54 9 11 5555-0001', signal)
+
+        expect(mockRepository.list).toHaveBeenLastCalledWith(
+          { q: '5491155550001', role: 'client', limit: 50, includeInactive: true },
+          signal
+        )
+        expect(result.candidates[0]).toMatchObject({ id: 'oculta', match: 'same' })
+        expect(result).toMatchObject({ truncated: true, sameUnresolved: false })
+      })
+
+      it('si el numero entero tambien llena la pagina, queda sin resolver', async () => {
+        mockRepository.list.mockResolvedValue(pagina)
+
+        expect(await service.findClientsByPhone('5550001')).toMatchObject({ sameUnresolved: true })
+        expect(await service.findClientsByPhone('550001')).toMatchObject({ sameUnresolved: true })
+      })
+
+      it('con la lista completa no pregunta dos veces', async () => {
+        mockRepository.list.mockResolvedValue(pagina.slice(1))
+
+        expect(await service.findClientsByPhone('1155550001')).toMatchObject({
+          sameUnresolved: false
+        })
+        expect(mockRepository.list).toHaveBeenCalledTimes(1)
+      })
     })
   })
 

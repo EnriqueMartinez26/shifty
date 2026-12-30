@@ -95,9 +95,13 @@ const resultMessage = ({
   search,
   mustChoose,
   canBeNewClient,
-  isAmbiguous
+  isAmbiguous,
+  isUnresolved
 }: AppointmentClient): string => {
   if (isAmbiguous) return 'Hay más de un cliente con ese teléfono. Elegí cuál es.'
+  if (isUnresolved) {
+    return 'No podemos saber si ese teléfono ya es de un cliente: hay demasiados parecidos. Elegilo de la lista o escribí el teléfono completo, con código de área.'
+  }
   if (mustChoose) {
     return canBeNewClient
       ? 'Ese teléfono parece ser de un cliente. Elegilo, o confirmá que es otro.'
