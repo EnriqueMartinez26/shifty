@@ -118,25 +118,36 @@ test('un cliente conocido se encuentra con otro formato y no se duplica su ficha
   await expect(dialogo.getByLabel('Hora', { exact: true })).toHaveValue(hora)
   await page.screenshot({ path: testInfo.outputPath('nuevo-turno-listo.png') })
 
-  const creado = page.waitForRequest(
-    (r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/appointments/'
+  // 2026-12-30: el turno se guarda, la respuesta se pierde y editar antes de
+  // reintentar creaba otro. Se repite el mismo pedido y queda un solo turno.
+  const pedidos: unknown[] = []
+  await page.route(
+    (url) => url.pathname === '/api/appointments/',
+    async (route) => {
+      if (route.request().method() !== 'POST') return route.continue()
+      pedidos.push(route.request().postDataJSON())
+      if (pedidos.length > 1) return route.continue()
+      expect((await route.fetch()).status()).toBe(201)
+      return route.abort('connectionreset')
+    }
   )
   await dialogo.getByRole('button', { name: 'Crear Turno' }).click()
-  expect((await creado).postDataJSON()).toMatchObject({
-    client_phone: guardado,
-    client_id: expect.any(String)
-  })
+  await expect(dialogo.getByRole('alert')).toContainText('No sabemos si el turno se creó')
+  await expect(dialogo.getByLabel('Hora', { exact: true })).toBeDisabled()
+  await page.screenshot({ path: testInfo.outputPath('nuevo-turno-sin-respuesta.png') })
+  await dialogo.getByRole('button', { name: 'Reintentar' }).click()
   await expect(dialogo).toBeHidden()
+  expect(pedidos).toHaveLength(2)
+  expect(pedidos[0]).toMatchObject({ client_phone: guardado, client_id: expect.any(String) })
+  expect(pedidos[1]).toEqual(pedidos[0])
   await expect(page.getByRole('button', { name: 'Nuevo turno' })).toBeFocused()
 
   // 2026-12-29: un margen heredado de la Agenda (`space-y-*`) achicaba el fondo
   // del detalle y dejaba una franja clara al pie de la pantalla.
   await page.getByLabel(/^Otra fecha/).fill(pasadoManana())
-  await page
-    .getByRole('article')
-    .filter({ hasText: cliente })
-    .getByRole('button', { name: 'Ver turno' })
-    .click()
+  const turnos = page.getByRole('article').filter({ hasText: cliente })
+  await expect(turnos).toHaveCount(1)
+  await turnos.getByRole('button', { name: 'Ver turno' }).click()
   const detalle = page.getByRole('dialog', { name: cliente })
   for (const [width, height] of [
     [320, 640],

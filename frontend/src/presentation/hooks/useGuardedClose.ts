@@ -8,6 +8,8 @@ interface GuardedCloseOptions {
   /** Hay cambios sin guardar. */
   dirty: boolean
   message: string
+  confirmLabel?: string
+  cancelLabel?: string
   onClose: () => void
 }
 
@@ -19,6 +21,8 @@ export const useGuardedClose = ({
   busy,
   dirty,
   message,
+  confirmLabel = 'Descartar',
+  cancelLabel = 'Seguir editando',
   onClose
 }: GuardedCloseOptions): { requestClose: () => void; confirmDialog: ReactNode } => {
   const { confirm, confirmDialog } = useConfirm({ stackAboveDialogs: true })
@@ -29,11 +33,9 @@ export const useGuardedClose = ({
       onClose()
       return
     }
-    void confirm(message, { confirmLabel: 'Descartar', cancelLabel: 'Seguir editando' }).then(
-      (discard) => {
-        if (discard) onClose()
-      }
-    )
+    void confirm(message, { confirmLabel, cancelLabel }).then((discard) => {
+      if (discard) onClose()
+    })
   }
 
   return { requestClose, confirmDialog }

@@ -1,12 +1,13 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
-import { ConflictError } from '@shared/errors'
+import { ConflictError, NetworkError, ServiceUnavailableError } from '@shared/errors'
 import { argentinaLocalToUtcIso } from '@shared/utils/argentinaTime'
 
 import { NewAppointmentModal } from './NewAppointmentModal'
 import { orangeCtaGradient } from '../../../theme/colors'
 
 const mockCrearTurno = jest.fn()
+const mockRefrescarAgenda = jest.fn()
 
 jest.mock('@presentation/hooks/useManagedServices', () => ({
   useManagedServices: () => ({ data: [{ id: 'svc-1', name: 'Corte', isActive: true }] })
@@ -19,7 +20,8 @@ jest.mock('@presentation/hooks/useManagedStaff', () => ({
 }))
 
 jest.mock('@presentation/hooks/useCalendarAgenda', () => ({
-  useCreateAppointment: () => ({ mutateAsync: mockCrearTurno, isPending: false })
+  useCreateAppointment: () => ({ mutateAsync: mockCrearTurno, isPending: false }),
+  useRefreshAgenda: () => mockRefrescarAgenda
 }))
 
 let mockSlots: { staffId: string; startsAt: string }[] = []
@@ -33,6 +35,7 @@ jest.mock('@presentation/hooks/useClientPhoneSearch', () => ({
     status: 'idle',
     candidates: [],
     truncated: false,
+    sameUnresolved: false,
     retry: jest.fn()
   })
 }))
@@ -230,6 +233,110 @@ describe('NewAppointmentModal', () => {
 
     expect(payloadDe(1).idempotency_key).toBe(payloadDe(0).idempotency_key)
     expect(payloadDe(2).idempotency_key).not.toBe(payloadDe(0).idempotency_key)
+  })
+
+  describe('sin saber si el turno quedo creado (2026-12-30)', () => {
+    // El servidor de verdad: guarda por clave y la repite; otra clave es otro turno.
+    let turnos: Map<string, Payload>
+    const guardar = (payload: Payload) => {
+      if (!turnos.has(payload.idempotency_key)) turnos.set(payload.idempotency_key, payload)
+      return Promise.resolve('appt-1')
+    }
+    const guardarYPerderLaRespuesta = (error: Error) => (payload: Payload) => {
+      void guardar(payload)
+      return Promise.reject(error)
+    }
+    const reintentar = () => fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }))
+    const ocupado = () =>
+      new ConflictError('Ese horario ya está ocupado.', {
+        errorCode: 'APPOINTMENT_OVERLAP',
+        statusCode: 409
+      })
+
+    beforeEach(() => {
+      turnos = new Map()
+      mockRefrescarAgenda.mockReset()
+      mockCrearTurno.mockImplementation(guardar)
+    })
+
+    it.each([
+      ['se corto la conexion', new NetworkError('x')],
+      ['5xx', new ServiceUnavailableError('x', { statusCode: 503 })],
+      ['un error que no es HTTP', new Error('x')],
+      [
+        'la misma clave sigue en proceso',
+        new ConflictError('x', { errorCode: 'IDEMPOTENCY_IN_PROGRESS', statusCode: 409 })
+      ]
+    ])('%s: editar y reintentar no crea otro turno', async (_caso, error) => {
+      mockCrearTurno.mockImplementationOnce(guardarYPerderLaRespuesta(error))
+      const onClose = jest.fn()
+      const { container } = render(<NewAppointmentModal onClose={onClose} />)
+      completarFormulario(container, '2026-10-01', '10:00')
+      fireEvent.click(screen.getByRole('button', { name: 'Agregar notas' }))
+      crear()
+      expect(await screen.findByRole('alert')).toHaveTextContent(/No sabemos si el turno se creó/)
+
+      expect(screen.getByLabelText('Notas').matches(':disabled')).toBe(true)
+      fireEvent.change(screen.getByLabelText('Notas'), { target: { value: 'Otra nota' } })
+      reintentar()
+      reintentar()
+
+      await waitFor(() => expect(onClose).toHaveBeenCalled())
+      expect(mockCrearTurno).toHaveBeenCalledTimes(2)
+      expect(payloadDe(1)).toEqual(payloadDe(0))
+      expect(turnos.size).toBe(1)
+    })
+
+    it('un 4xx al reintentar no libera otro alta: el horario puede ser el de ese turno', async () => {
+      mockCrearTurno.mockImplementationOnce(guardarYPerderLaRespuesta(new NetworkError('x')))
+      const { container } = render(<NewAppointmentModal onClose={jest.fn()} />)
+      completarFormulario(container, '2026-10-01', '10:00')
+      crear()
+      await screen.findByRole('alert')
+      mockCrearTurno.mockRejectedValueOnce(ocupado())
+      reintentar()
+
+      expect(await screen.findByText(/Buscalo en la Agenda antes de cargarlo/)).toBeInTheDocument()
+      expect(screen.queryByText(/ya está ocupado/)).not.toBeInTheDocument()
+      expect(screen.getByLabelText('Hora').matches(':disabled')).toBe(true)
+      reintentar()
+      await waitFor(() => expect(mockCrearTurno).toHaveBeenCalledTimes(3))
+      expect(payloadDe(2)).toEqual(payloadDe(0))
+    })
+
+    it('la salida es revisar la Agenda, que se vuelve a pedir', async () => {
+      mockCrearTurno.mockImplementationOnce(guardarYPerderLaRespuesta(new NetworkError('x')))
+      const onClose = jest.fn()
+      const { container } = render(<NewAppointmentModal onClose={onClose} />)
+      completarFormulario(container, '2026-10-01', '10:00')
+      crear()
+      await screen.findByRole('alert')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Ver la Agenda' }))
+      const pregunta = screen.getByRole('alertdialog', { name: /01\/10\/2026 a las 10:00/ })
+      expect(onClose).not.toHaveBeenCalled()
+      fireEvent.click(within(pregunta).getByRole('button', { name: 'Ver la Agenda' }))
+
+      await waitFor(() => expect(onClose).toHaveBeenCalled())
+      expect(mockRefrescarAgenda).toHaveBeenCalled()
+      expect(mockCrearTurno).toHaveBeenCalledTimes(1)
+    })
+
+    it('un rechazo definitivo se corrige y viaja con otra clave', async () => {
+      mockCrearTurno.mockRejectedValueOnce(ocupado())
+      const onClose = jest.fn()
+      const { container } = render(<NewAppointmentModal onClose={onClose} />)
+      completarFormulario(container, '2026-10-01', '10:00')
+      crear()
+      await screen.findByRole('alert')
+      expect(screen.getByLabelText('Hora').matches(':disabled')).toBe(false)
+      fireEvent.change(screen.getByLabelText('Hora'), { target: { value: '11:00' } })
+      crear()
+
+      await waitFor(() => expect(onClose).toHaveBeenCalled())
+      expect(payloadDe(1).idempotency_key).not.toBe(payloadDe(0).idempotency_key)
+      expect([...turnos.values()]).toEqual([payloadDe(1)])
+    })
   })
 
   it('el error del alta se lleva a la vista y toma el foco', async () => {

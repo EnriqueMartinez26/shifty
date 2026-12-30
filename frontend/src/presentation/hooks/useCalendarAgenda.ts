@@ -21,6 +21,12 @@ export const useCalendarAgenda = (fromDate: string, toDate: string) => {
   })
 }
 
+/** Vuelve a pedir los turnos: uno pudo crearse sin que llegara la respuesta. */
+export const useRefreshAgenda = () => {
+  const queryClient = useQueryClient()
+  return () => void queryClient.invalidateQueries({ queryKey: ['calendar-agenda'] })
+}
+
 export const useReleaseAppointment = () => {
   const queryClient = useQueryClient()
 

@@ -230,7 +230,7 @@ const FormFooter: React.FC<{ form: AppointmentForm }> = ({ form }) => (
         className={`${actionClass} px-4 sm:px-8`}
         style={buttonStyles2000s.default}
       >
-        Cancelar
+        {form.unresolved ? 'Ver la Agenda' : 'Cancelar'}
       </button>
       <button
         type="submit"
@@ -240,7 +240,7 @@ const FormFooter: React.FC<{ form: AppointmentForm }> = ({ form }) => (
         style={buttonStyles2000s.selected}
       >
         {form.loading && <Loader2 size={18} className="animate-spin" aria-hidden="true" />}
-        {form.loading ? 'Creando turno…' : 'Crear Turno'}
+        {form.loading ? 'Creando turno…' : form.unresolved ? 'Reintentar' : 'Crear Turno'}
       </button>
     </div>
   </div>
@@ -296,8 +296,9 @@ export const NewAppointmentModal: React.FC<NewAppointmentModalProps> = ({
         <form onSubmit={form.handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain p-4 sm:p-6">
             <FormErrorAlert message={form.error} />
-            {/* Lo que se cambiara con el envio en curso se perderia al cerrar. */}
-            <fieldset disabled={form.loading} className="min-w-0 space-y-5">
+            {/* Lo que se cambiara con el envio en curso se perderia al cerrar; sin
+                saber si el turno quedo creado, cambiarlo seria pedir otro. */}
+            <fieldset disabled={form.loading || form.unresolved} className="min-w-0 space-y-5">
               <ClientSection client={form.client} phoneRef={phoneRef} nameRef={nameRef} />
               <ServiceSection form={form} isProfessional={isProfessional} />
               <ScheduleSection form={form} />

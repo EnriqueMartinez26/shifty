@@ -11,7 +11,7 @@ import { createUuid } from '@shared/utils/uuid'
 
 import { useAgendaAvailability } from './useAgendaAvailability'
 import { useAppointmentClient } from './useAppointmentClient'
-import { useCreateAppointment } from './useCalendarAgenda'
+import { useCreateAppointment, useRefreshAgenda } from './useCalendarAgenda'
 import { useGuardedClose } from './useGuardedClose'
 import { useManagedServices } from './useManagedServices'
 import { useManagedStaff } from './useManagedStaff'
@@ -30,21 +30,52 @@ interface NewAppointmentFormOptions {
 /** Las fichas cambiaron desde la busqueda; el servidor no escribio nada. */
 const CLIENT_CONFLICT_CODES = new Set(['CLIENT_PHONE_MISMATCH', 'CLIENT_PHONE_AMBIGUOUS'])
 
+const UNRESOLVED_MESSAGE =
+  'No sabemos si el turno se creó. Tocá Reintentar: si ya está creado, no se duplica.'
+const STILL_UNRESOLVED_MESSAGE =
+  'No pudimos confirmar si el turno se creó. Buscalo en la Agenda antes de cargarlo de nuevo.'
+
+interface BookingAttempt {
+  draft: BookingDraft
+  fp: string
+  key: string
+  /** El turno pudo quedar creado y todavia no se sabe. */
+  unresolved: boolean
+}
+
+/**
+ * El servidor rechazo este pedido sin escribir nada. Sin respuesta, con un 5xx o
+ * con la misma clave todavia en proceso, el turno pudo quedar creado igual.
+ */
+const isDefiniteRejection = (error: unknown): boolean => {
+  const status = getHttpStatus(error) ?? 0
+  return (
+    status >= 400 &&
+    status < 500 &&
+    status !== 408 &&
+    getErrorCode(error) !== 'IDEMPOTENCY_IN_PROGRESS'
+  )
+}
+
 /**
  * Envio del alta con idempotencia por intento: un reintento con los MISMOS
- * datos (respuesta perdida, 409 transitorio) reusa la clave y el backend
- * devuelve el turno ya creado; si el formulario cambio, clave nueva, porque
- * reusarla devolveria el turno viejo cacheado en vez de crear el pedido.
+ * datos reusa la clave y el backend devuelve el turno ya creado; si el
+ * formulario cambio, clave nueva, porque reusarla devolveria el turno viejo
+ * cacheado en vez de crear el pedido.
+ *
+ * Mientras no se sepa si un intento creo el turno, solo se repite ESE intento
+ * (misma clave, mismos datos): otra clave podia crear dos turnos (2026-12-30).
+ * Lo resuelve unicamente que el servidor lo confirme. Un rechazo al repetirlo no
+ * alcanza: "horario ocupado" puede ser por ese mismo turno.
  */
 const useNewAppointmentSubmit = (onClose: () => void, onClientConflict: () => void) => {
   const createAppointment = useCreateAppointment()
   const [error, setError] = useState<string | null>(null)
-  // Sin respuesta o con un 5xx el turno pudo quedar creado igual.
-  const [mayExist, setMayExist] = useState(false)
+  const [unresolved, setUnresolved] = useState(false)
   // Guarda contra doble click antes de que `isPending` deshabilite el boton
   // (mismo fix que BookingStepConfirmation.tsx).
   const isSubmittingRef = useRef(false)
-  const lastAttemptRef = useRef<{ fp: string; key: string } | null>(null)
+  const lastAttemptRef = useRef<BookingAttempt | null>(null)
 
   const submit = async (draft: BookingDraft) => {
     if (isSubmittingRef.current) return
@@ -52,23 +83,32 @@ const useNewAppointmentSubmit = (onClose: () => void, onClientConflict: () => vo
     setError(null)
 
     const fp = JSON.stringify(draft)
-    const key = lastAttemptRef.current?.fp === fp ? lastAttemptRef.current.key : createUuid()
-    lastAttemptRef.current = { fp, key }
+    const last = lastAttemptRef.current
+    const attempt: BookingAttempt =
+      last && (last.unresolved || last.fp === fp)
+        ? last
+        : { draft, fp, key: createUuid(), unresolved: false }
+    lastAttemptRef.current = attempt
 
     try {
-      await createAppointment.mutateAsync({ ...draft, idempotency_key: key })
+      await createAppointment.mutateAsync({ ...attempt.draft, idempotency_key: attempt.key })
       onClose()
     } catch (err) {
-      setError(getErrorMessage(err, 'No se pudo crear el turno.'))
-      const status = getHttpStatus(err) ?? 0
-      setMayExist(status === 0 || status >= 500)
-      if (CLIENT_CONFLICT_CODES.has(getErrorCode(err) ?? '')) onClientConflict()
+      const rejected = isDefiniteRejection(err)
+      if (rejected && !attempt.unresolved) {
+        setError(getErrorMessage(err, 'No se pudo crear el turno.'))
+        if (CLIENT_CONFLICT_CODES.has(getErrorCode(err) ?? '')) onClientConflict()
+        return
+      }
+      attempt.unresolved = true
+      setUnresolved(true)
+      setError(rejected ? STILL_UNRESOLVED_MESSAGE : UNRESOLVED_MESSAGE)
     } finally {
       isSubmittingRef.current = false
     }
   }
 
-  return { submit, error, mayExist, loading: createAppointment.isPending }
+  return { submit, error, unresolved, loading: createAppointment.isPending }
 }
 
 const isPastSchedule = (date: string, time: string): boolean =>
@@ -95,16 +135,27 @@ export const useNewAppointmentForm = ({
   const services = useManagedServices()
   const staff = useManagedStaff()
   const availability = useAgendaAvailability(serviceId, date)
-  const { submit, error, mayExist, loading } = useNewAppointmentSubmit(onClose, client.searchAgain)
+  const refreshAgenda = useRefreshAgenda()
+  const { submit, error, unresolved, loading } = useNewAppointmentSubmit(
+    onClose,
+    client.searchAgain
+  )
   const { requestClose, confirmDialog } = useGuardedClose({
     busy: loading,
     dirty:
       date !== initialDate ||
       [client.phone, client.name, serviceId, staffId, time, email, notes].some(Boolean),
-    message: mayExist
-      ? 'El turno pudo haberse creado igual: revisá la agenda antes de cargarlo de nuevo. ¿Descartar los datos?'
-      : '¿Descartar los datos de este turno?',
-    onClose
+    ...(unresolved
+      ? {
+          message: `El turno pudo haberse creado igual. Buscalo en la Agenda el ${date.split('-').reverse().join('/')} a las ${time} antes de cargarlo de nuevo.`,
+          confirmLabel: 'Ver la Agenda',
+          cancelLabel: 'Volver'
+        }
+      : { message: '¿Descartar los datos de este turno?' }),
+    onClose: () => {
+      if (unresolved) refreshAgenda()
+      onClose()
+    }
   })
 
   const activeServices = (services.data ?? []).filter((service) => service.isActive)
@@ -126,12 +177,12 @@ export const useNewAppointmentForm = ({
     )
   ].sort()
 
-  const missing = [
-    ...client.missing,
-    !serviceId && 'servicio',
-    !date && 'fecha',
-    !time && 'hora'
-  ].filter((field): field is string => Boolean(field))
+  // Sin resolver se repite el intento guardado: lo que hay en pantalla no viaja.
+  const missing = unresolved
+    ? []
+    : [...client.missing, !serviceId && 'servicio', !date && 'fecha', !time && 'hora'].filter(
+        (field): field is string => Boolean(field)
+      )
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
@@ -180,6 +231,8 @@ export const useNewAppointmentForm = ({
       isPast: isPastSchedule(date, time)
     }),
     error,
+    /** El turno pudo quedar creado: no se edita, se reintenta o se busca en la Agenda. */
+    unresolved,
     loading,
     requestClose,
     confirmDialog,
