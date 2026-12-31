@@ -220,7 +220,7 @@ export const unreadablePairs = {
   },
   'src/presentation/components/organisms/calendar/AgendaEventPill.tsx': {
     '<p> (icon or container)': 1,
-    '<span>': 4,
+    '<span>': 1,
     '<StatusBadge> (icon or container)': 2,
     '<p>': 2
   },

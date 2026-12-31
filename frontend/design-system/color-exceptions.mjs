@@ -289,9 +289,6 @@ export const colorExceptionGroups = [
       'src/presentation/components/organisms/calendar/AgendaDayView.tsx': {
         'bg-white/60': 1
       },
-      'src/presentation/components/organisms/calendar/AgendaEventPill.tsx': {
-        'rgba(0,0,0,0.05)': 1
-      },
       'src/presentation/components/organisms/dashboard/AgendaList.tsx': {
         'rgba(255,255,255,0.68)': 1
       },

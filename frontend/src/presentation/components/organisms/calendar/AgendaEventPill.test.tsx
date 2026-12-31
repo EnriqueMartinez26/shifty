@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react'
 
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 
 import { AgendaEventPill } from './AgendaEventPill'
-import { colors2000s } from '../../../../theme/colors'
+import { colors2000s, orangeCtaGradient } from '../../../../theme/colors'
 import type { UnifiedCalendarEvent } from '../../../lib/calendarEvents'
 
 // 2026-09-30: la pastilla de un evento salio de CalendarContainer (F11c-08).
@@ -59,11 +59,15 @@ describe('AgendaEventPill', () => {
     // QA 2026-10-02: el estado salia crudo ('CONFIRMED' con uppercase).
     expectShownOnScreen(screen.getByText('Confirmado'))
     expect(screen.getByText('Carla Ruiz')).toBeInTheDocument()
-    expect(screen.getByText('Corte')).toBeInTheDocument()
-    expect(screen.getByText('10:00')).toBeInTheDocument()
-    expect(screen.getByText('10:30')).toBeInTheDocument()
-    expect(screen.getByText('Ana Gomez')).toBeInTheDocument()
+    expect(screen.getByText('Corte · Ana Gomez')).toBeInTheDocument()
+    expect(screen.getByTestId('agenda-event-time')).toHaveTextContent(/10:00.*10:30/)
     expect(screen.getByRole('button', { name: 'Confirmar' })).toBeInTheDocument()
+    const card = screen.getByText('Carla Ruiz').closest('article')
+    if (!card) throw new Error('Falta la tarjeta del turno')
+    expect(card.style.getPropertyValue('--agenda-status-background')).toBe(
+      colors2000s.appointmentStatus.confirmed.background
+    )
+    expect(card).toHaveClass('bg-white', 'md:bg-[var(--agenda-status-background)]')
   })
 
   it('rotula un bloqueo como Bloqueo en la version compacta', () => {
@@ -72,9 +76,9 @@ describe('AgendaEventPill', () => {
     expect(screen.getByText('Almuerzo')).toBeInTheDocument()
     const card = screen.getByText('Almuerzo').closest('article')
     if (!card) throw new Error('Falta la tarjeta del bloqueo')
-    const whiteSurface = document.createElement('div')
-    whiteSurface.style.background = colors2000s.surface.white
-    expect(card.style.background).toBe(whiteSurface.style.background)
+    expect(card.style.getPropertyValue('--agenda-status-background')).toBe(
+      colors2000s.surface.white
+    )
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 })
@@ -97,6 +101,63 @@ describe('AgendaEventPill: adicionales', () => {
 })
 
 describe('AgendaEventPill: detalle', () => {
+  it('integra el acceso al detalle en una franja naranja solo para la fila diaria móvil', () => {
+    render(
+      <AgendaEventPill
+        event={appointment}
+        actions={null}
+        interactiveRow
+        mobileDailyRow
+        onViewDetails={jest.fn()}
+      />
+    )
+
+    const row = screen.getByTestId('agenda-event-row-action')
+    expect(row.querySelector('.sr-only')).toHaveTextContent('Ver turno')
+    expect(row.querySelectorAll('[data-testid="agenda-event-detail-strip"]')).toHaveLength(1)
+    const strip = row.querySelector('[data-testid="agenda-event-detail-strip"]')
+    expect(strip).toHaveClass('w-9')
+    expect(strip?.getAttribute('aria-hidden')).toBe('true')
+    expect(strip?.querySelector('svg')).toHaveClass('text-white')
+    expect(strip?.getAttribute('style')).toContain(orangeCtaGradient)
+    expect(row.querySelector('button, a, [role="button"]')).toBeNull()
+  })
+
+  it.each(['Enter', ' '])('keeps the daily row as one keyboard action (%s)', (key) => {
+    const onViewDetails = jest.fn()
+    render(
+      <AgendaEventPill
+        event={appointment}
+        actions={null}
+        interactiveRow
+        mobileDailyRow
+        onViewDetails={onViewDetails}
+      />
+    )
+
+    const row = screen.getByTestId('agenda-event-row-action')
+    expect(row).toHaveAttribute('tabindex', '0')
+    fireEvent.keyDown(row, { key })
+    expect(onViewDetails).toHaveBeenCalledTimes(1)
+    expect(onViewDetails).toHaveBeenCalledWith(appointment)
+  })
+
+  it('no muestra la franja cuando la fila no abre detalle ni altera el modo no diario', () => {
+    const { rerender } = render(
+      <AgendaEventPill event={appointment} actions={null} interactiveRow mobileDailyRow />
+    )
+    expect(screen.queryByTestId('agenda-event-detail-strip')).not.toBeInTheDocument()
+    rerender(
+      <AgendaEventPill
+        event={appointment}
+        actions={null}
+        interactiveRow
+        onViewDetails={jest.fn()}
+      />
+    )
+    expect(screen.queryByTestId('agenda-event-detail-strip')).not.toBeInTheDocument()
+  })
+
   it('abre el detalle real del turno desde una acción accesible', () => {
     const onViewDetails = jest.fn()
     render(<AgendaEventPill event={appointment} actions={null} onViewDetails={onViewDetails} />)
@@ -160,9 +221,13 @@ describe('AgendaEventPill: estado visible sin depender del color', () => {
 describe('AgendaEventPill: vista mes compacta', () => {
   /** La columna fija de hora de 5rem que dejaba 0 px al contenido en el mes. */
   const hasFixedTimeColumn = (card: Element) =>
-    Array.from(card.querySelectorAll('*')).some((node) =>
-      node.getAttribute('class')?.split(/\s+/).includes('grid-cols-[5rem_minmax(0,1fr)]')
-    )
+    Array.from(card.querySelectorAll('*')).some((node) => {
+      const classes = node.getAttribute('class')?.split(/\s+/) ?? []
+      return (
+        classes.includes('grid-cols-[4rem_minmax(0,1fr)]') ||
+        classes.includes('sm:grid-cols-[5rem_minmax(0,1fr)]')
+      )
+    })
 
   const compactCard = (event: UnifiedCalendarEvent, actions: ReactNode = null) => {
     render(<AgendaEventPill event={event} compact actions={actions} />)
@@ -176,11 +241,37 @@ describe('AgendaEventPill: vista mes compacta', () => {
     expect(hasFixedTimeColumn(card)).toBe(false)
     expect(card).toHaveClass('p-2')
     const time = within(card).getByTestId('agenda-event-time')
-    expect(within(time).getByText('10:00')).toHaveClass('whitespace-nowrap')
-    expect(within(time).getByText('10:30')).toHaveClass('whitespace-nowrap')
-    expect(within(card).getByText('Carla Ruiz')).toHaveClass('line-clamp-2', 'break-words')
-    expect(within(card).getByText('Corte')).toHaveClass('line-clamp-2', 'break-words')
+    expect(time).toHaveTextContent(/10:00\s*–\s*10:30/)
+    expect(within(card).getByText('Carla Ruiz')).toHaveClass('md:line-clamp-2', 'break-words')
+    expect(within(card).getByText('Corte')).toHaveClass('md:line-clamp-2', 'break-words')
     expect(within(card).getByText('Ana Gomez')).toBeInTheDocument()
+  })
+
+  it('allows long mobile content to grow without clamping or nested controls', () => {
+    const longAppointment = {
+      ...appointment,
+      title: 'Client with a very long full name',
+      subtitle: 'Extended service description',
+      staffName: 'Professional with a long full name'
+    }
+    render(
+      <AgendaEventPill
+        event={longAppointment}
+        actions={null}
+        interactiveRow
+        onViewDetails={jest.fn()}
+        showActions={false}
+      />
+    )
+    const row = screen.getByTestId('agenda-event-row-action')
+    expect(row.querySelector('button, a, [role="button"]')).toBeNull()
+    expect(screen.getByText(longAppointment.title)).not.toHaveClass('truncate', 'line-clamp-2')
+    expect(
+      screen.getByText(`${longAppointment.subtitle} · ${longAppointment.staffName}`)
+    ).not.toHaveClass('truncate', 'line-clamp-2')
+    expect(
+      screen.getByText(`${longAppointment.subtitle} · ${longAppointment.staffName}`)
+    ).not.toHaveClass('truncate', 'line-clamp-1')
   })
 
   it('la tarjeta cancelada y su fila de acciones envuelven dentro de la celda', () => {
@@ -211,5 +302,93 @@ describe('AgendaEventPill: vista mes compacta', () => {
     const card = screen.getByText('Carla Ruiz').closest('article')
     if (!card) throw new Error('Falta la tarjeta')
     expect(hasFixedTimeColumn(card)).toBe(true)
+  })
+
+  it('da ancho completo a estado y acciones en tarjetas no diarias', () => {
+    render(
+      <AgendaEventPill event={appointment} actions={<button type="button">Reprogramar</button>} />
+    )
+
+    expect(screen.getByTestId('agenda-event-status-row')).toHaveClass('col-span-2')
+    const actionRow = screen.getByTestId('agenda-event-actions').parentElement
+    expect(actionRow).toHaveClass('col-span-2')
+    expect(screen.getByTestId('agenda-event-actions')).toHaveClass('whitespace-nowrap')
+  })
+
+  it('conserva estado y acciones en la columna de datos de la fila diaria', () => {
+    render(
+      <AgendaEventPill
+        event={appointment}
+        interactiveRow
+        onViewDetails={jest.fn()}
+        actions={<button type="button">Reprogramar</button>}
+      />
+    )
+
+    expect(screen.getByTestId('agenda-event-status-row')).not.toHaveClass('col-span-2')
+    expect(screen.getByTestId('agenda-event-actions').parentElement).not.toHaveClass('col-span-2')
+  })
+})
+
+describe('AgendaEventPill: columna horaria', () => {
+  it('centra el horario y no muestra la etiqueta de próximo turno en una cita normal', () => {
+    render(<AgendaEventPill event={appointment} actions={null} />)
+
+    const timeColumn = screen.getByTestId('agenda-event-time-column')
+    expect(timeColumn).toHaveClass('justify-center')
+    expect(within(timeColumn).queryByText('Próximo')).not.toBeInTheDocument()
+  })
+
+  it('mantiene Próximo debajo del horario y dentro de la columna izquierda', () => {
+    render(<AgendaEventPill event={appointment} isNext actions={null} />)
+
+    const timeColumn = screen.getByTestId('agenda-event-time-column')
+    expect(timeColumn).toHaveClass('justify-start')
+    expect(within(timeColumn).getByText('Próximo')).toBeInTheDocument()
+  })
+
+  it('no reserva una fila de acciones vacía para un bloqueo', () => {
+    render(<AgendaEventPill event={block} actions={null} onViewDetails={jest.fn()} />)
+
+    expect(screen.queryByTestId('agenda-event-actions')).not.toBeInTheDocument()
+  })
+})
+
+describe('AgendaEventPill: estado de cobro', () => {
+  it.each([
+    ['pending', 'Cobro pendiente', 'pending'],
+    ['rejected', 'Cobro rechazado', 'pending'],
+    ['approved', 'Cobro acreditado', 'paid'],
+    ['manual_confirmed', 'Cobro registrado', 'paid'],
+    ['refunded', 'Cobro reembolsado', 'refunded'],
+    ['expired', 'Cobro vencido', 'unpaid']
+  ] as const)('distingue el estado real del cobro: %s', (paymentStatus, label, calculationKind) => {
+    render(
+      <AgendaEventPill
+        event={{
+          ...appointment,
+          charge: { paymentStatus, calculationKind }
+        }}
+        actions={null}
+      />
+    )
+
+    expect(screen.getByTestId('agenda-event-charge-status')).toHaveTextContent(label)
+    expect(screen.getByTestId('agenda-event-charge-status')).not.toHaveTextContent('Seña')
+    expect(screen.getByTestId('agenda-event-status')).toHaveTextContent('Confirmado')
+    expect(screen.getByTestId('agenda-event-status')).not.toHaveTextContent('Turno:')
+  })
+
+  it('omite el estado de cobro si no hay un pago actual ni proyección autorizada', () => {
+    const { rerender } = render(
+      <AgendaEventPill
+        event={{ ...appointment, charge: { paymentStatus: null, calculationKind: 'unpaid' } }}
+        actions={null}
+      />
+    )
+
+    expect(screen.queryByTestId('agenda-event-charge-status')).not.toBeInTheDocument()
+    rerender(<AgendaEventPill event={appointment} actions={null} />)
+    expect(screen.queryByTestId('agenda-event-charge-status')).not.toBeInTheDocument()
   })
 })

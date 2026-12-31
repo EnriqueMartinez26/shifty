@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 
 import { Menu } from 'lucide-react'
-import { Outlet } from 'react-router'
+import { Outlet, useLocation } from 'react-router'
 
 import { colors2000s } from '../../theme/colors'
 import { SubscriptionBanner } from '../components/molecules/SubscriptionBanner'
@@ -42,6 +42,9 @@ const AdminLayout: React.FC = () => {
     () => typeof window !== 'undefined' && window.matchMedia(DESKTOP_QUERY).matches
   )
   const isMobileDrawerOpen = isSidebarOpen && !isDesktop
+  const { pathname } = useLocation()
+  const isMobileAgenda = !isDesktop && pathname === '/dashboard/calendar'
+  const hasPlanWarning = Boolean(subscription && ESTADO_DEL_PLAN[subscription.status])
 
   useEffect(() => {
     const query = window.matchMedia(DESKTOP_QUERY)
@@ -132,11 +135,13 @@ const AdminLayout: React.FC = () => {
 
       <main
         inert={isMobileDrawerOpen || undefined}
-        className="flex-1 lg:ml-64 p-4 sm:p-6 lg:p-8 min-w-0"
+        className={`flex-1 lg:ml-64 min-w-0 ${isMobileAgenda ? 'p-3' : 'p-4 sm:p-6 lg:p-8'}`}
       >
         {/* `relative`: en el telefono el panel de la campana se ancla aca. */}
-        <header className="relative mb-6 lg:mb-10 flex flex-wrap justify-between items-center gap-4">
-          <div className="flex items-center gap-3">
+        <header
+          className={`relative ${isMobileAgenda ? 'mb-2 grid grid-cols-[48px_minmax(0,1fr)_48px] items-center gap-0' : 'mb-6 flex flex-wrap items-center justify-between gap-4 lg:mb-10'}`}
+        >
+          <div className={`flex items-center gap-3 ${isMobileAgenda ? 'contents' : ''}`}>
             <button
               ref={menuTriggerRef}
               type="button"
@@ -144,8 +149,9 @@ const AdminLayout: React.FC = () => {
               aria-label="Abrir menú de navegación"
               aria-expanded={isMobileDrawerOpen}
               aria-controls="admin-sidebar"
-              className="lg:hidden min-h-11 min-w-11 p-2.5 rounded-xl flex-shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600"
+              className={`lg:hidden ${isMobileAgenda ? 'min-h-12 min-w-12 inline-flex items-center justify-center' : 'min-h-11 min-w-11'} p-2.5 rounded-xl flex-shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600`}
               style={{
+                ...(isMobileAgenda ? { minHeight: 48, minWidth: 48 } : {}),
                 background: 'white',
                 border: `1px solid ${colors2000s.border.default}`,
                 boxShadow: colors2000s.shadows.insetDark,
@@ -154,23 +160,46 @@ const AdminLayout: React.FC = () => {
             >
               <Menu size={20} />
             </button>
-            <div>
-              <h1
-                className="text-xl sm:text-2xl font-bold tracking-tight mb-1"
-                style={{ color: colors2000s.orange.accent }}
+            {isMobileAgenda ? (
+              <span
+                className="absolute left-1/2 -translate-x-1/2 text-center text-xl font-bold"
+                style={{ color: colors2000s.text.primary }}
               >
-                Bienvenido de nuevo
-              </h1>
-              <p className="text-sm" style={{ color: colors2000s.text.secondary }}>
-                Gestioná tus turnos, clientes y equipo en Shifty.
-              </p>
-            </div>
+                Shifty
+              </span>
+            ) : (
+              <div>
+                <h1
+                  className="text-xl sm:text-2xl font-bold tracking-tight mb-1"
+                  style={{ color: colors2000s.orange.accent }}
+                >
+                  Bienvenido de nuevo
+                </h1>
+                <p className="text-sm" style={{ color: colors2000s.text.secondary }}>
+                  Gestioná tus turnos, clientes y equipo en Shifty.
+                </p>
+              </div>
+            )}
           </div>
 
-          <div className="flex items-center gap-4">
-            <NotificationsBell />
+          <div className={isMobileAgenda ? 'contents' : 'flex items-center gap-4'}>
             <div
-              className="rounded-xl px-4 py-2 text-sm font-bold"
+              className={
+                isMobileAgenda
+                  ? 'col-start-3 row-start-1 flex items-center justify-center [&>div>button]:!inline-flex [&>div>button]:!items-center [&>div>button]:!justify-center [&>div>button]:!min-h-12 [&>div>button]:!min-w-12'
+                  : ''
+              }
+            >
+              <NotificationsBell />
+            </div>
+            <div
+              className={
+                isMobileAgenda
+                  ? hasPlanWarning
+                    ? 'col-span-3 row-start-2 mt-2 max-w-full justify-self-center rounded-xl px-4 py-2 text-sm font-bold'
+                    : 'sr-only'
+                  : 'rounded-xl px-4 py-2 text-sm font-bold'
+              }
               style={{
                 background: 'white',
                 border: `1px solid ${colors2000s.border.default}`,

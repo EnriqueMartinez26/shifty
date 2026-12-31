@@ -1,9 +1,12 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
+import { Appointment } from '@domain/entities/Appointment'
+
 import { CalendarContainer } from './CalendarContainer'
 
 const mockUpdateBlock = jest.fn()
 const idleMutation = { mutateAsync: jest.fn(), isPending: false }
+const mockAppointments: Appointment[] = []
 
 // 12:00 a 13:00 en Argentina del 20/09/2026.
 const mockBlock = {
@@ -37,7 +40,7 @@ jest.mock('../hooks/useAppointmentBlocks', () => ({
 
 jest.mock('../hooks/useCalendarAgenda', () => ({
   useCalendarAgenda: () => ({
-    data: { appointments: [], total: 0 },
+    data: { appointments: mockAppointments, total: mockAppointments.length },
     isLoading: false,
     error: null
   }),
@@ -77,6 +80,8 @@ jest.mock('../hooks/useStoreWriteAccess', () => ({
 describe('CalendarContainer - formulario de bloqueo (F11c-05)', () => {
   beforeEach(() => {
     jest.useFakeTimers({ now: new Date('2026-09-20T15:30:00.000Z') })
+    mockUser.role = 'store_admin'
+    mockAppointments.length = 0
     mockUpdateBlock.mockReset()
     mockUpdateBlock.mockResolvedValue(mockBlock)
     mockBlocksHook.mockReset()
@@ -146,5 +151,37 @@ describe('CalendarContainer - formulario de bloqueo (F11c-05)', () => {
     } finally {
       mockUser.role = 'store_admin'
     }
+  })
+
+  it('muestra el estado de cobro al personal autorizado y lo oculta a recepción', () => {
+    mockAppointments.push(
+      Appointment.fromPrimitives({
+        public_id: 'apt-charge',
+        service_id: 'svc-1',
+        service_name: 'Corte',
+        staff_id: 'st-1',
+        staff_name: 'Ana Gomez',
+        client_name: 'Lucía Gómez',
+        starts_at: '2026-09-20T17:00:00.000Z',
+        ends_at: '2026-09-20T18:00:00.000Z',
+        status: 'confirmed',
+        notes: null,
+        price_amount: '1200.00',
+        payment_status: 'approved',
+        payment_amount: '300.00',
+        remaining_amount: '900.00',
+        remainder_payment: null,
+        addons_amount: '0.00'
+      })
+    )
+
+    const adminView = render(<CalendarContainer />)
+    expect(screen.getByTestId('agenda-event-charge-status')).toHaveTextContent('Cobro acreditado')
+    expect(screen.getByText('Próximo')).toBeInTheDocument()
+    adminView.unmount()
+
+    mockUser.role = 'receptionist'
+    render(<CalendarContainer />)
+    expect(screen.queryByTestId('agenda-event-charge-status')).not.toBeInTheDocument()
   })
 })

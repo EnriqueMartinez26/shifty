@@ -62,11 +62,7 @@ import { useConfirm } from '../hooks/useConfirm'
 import { useManagedStaff } from '../hooks/useManagedStaff'
 import { useStoreSettings } from '../hooks/useStores'
 import { useStoreWriteAccess } from '../hooks/useStoreWriteAccess'
-import {
-  currentArgentinaDateKey,
-  dateFromAgendaKey,
-  formatAgendaDateLabel
-} from '../lib/agendaDate'
+import { currentArgentinaDateKey, dateFromAgendaKey } from '../lib/agendaDate'
 import { initialAgendaView, saveAgendaView } from '../lib/agendaViewPreference'
 import {
   NO_EVENTS,
@@ -131,6 +127,8 @@ export const CalendarContainer: React.FC = () => {
   // Confirmar, completar y ausente: admin o personal (mismo criterio que la API).
   const canManageAppointments =
     canReleaseAppointments || canonicalRole(user?.role) === ROLE_PROFESSIONAL
+  // `/appointments/search` expone los cobros a estos roles, nunca a recepción.
+  const canViewAppointmentCharges = canManageAppointments
   // Bloqueos: admin y profesional (este, para cualquier profesional,
   // D-20260929-08); recepcion los ve sin gestionarlos (D-20260929-09).
   // Cancelar turnos en bloque es solo de administradores (FF-34).
@@ -246,6 +244,13 @@ export const CalendarContainer: React.FC = () => {
   // efecto que copie el bloqueo al formulario (regla 27).
   const [blockToEdit, setBlockToEdit] = useState<EditableBlock | null>(null)
   const [rescheduleTarget, setRescheduleTarget] = useState<ReschedulableAppointment | null>(null)
+  const focusAgendaAfterReschedule = useRef(false)
+
+  useEffect(() => {
+    if (rescheduleTarget !== null || !focusAgendaAfterReschedule.current) return
+    focusAgendaAfterReschedule.current = false
+    document.querySelector<HTMLElement>('[data-agenda-detail-focus-toolbar]')?.focus()
+  }, [rescheduleTarget])
 
   const rangeStart = useMemo(() => {
     if (activeView === 'daily' || activeView === 'day' || activeView === 'list') return selectedDate
@@ -343,9 +348,10 @@ export const CalendarContainer: React.FC = () => {
       buildUnifiedEvents({
         appointments: agendaRange?.appointments ?? [],
         blocks: blocksInRange,
-        staffMembers
+        staffMembers,
+        canViewCharges: canViewAppointmentCharges
       }),
-    [agendaRange, blocksInRange, staffMembers]
+    [agendaRange, blocksInRange, canViewAppointmentCharges, staffMembers]
   )
 
   const eventsByDay = useMemo(() => groupEventsByDay(unifiedEvents), [unifiedEvents])
@@ -626,26 +632,38 @@ export const CalendarContainer: React.FC = () => {
     )
   }
 
-  const renderEventPill = (event: UnifiedCalendarEvent, compact = false) => (
+  const renderEventPill = (
+    event: UnifiedCalendarEvent,
+    compact = false,
+    isNext = false,
+    interactiveRow = false
+  ) => (
     <AgendaEventPill
       key={`${event.type}-${event.id}`}
       event={event}
       compact={compact}
+      isNext={isNext}
+      interactiveRow={interactiveRow}
+      mobileDailyRow={interactiveRow && isPhone}
       onViewDetails={(selectedEvent) => {
         if (selectedEvent.type !== 'block') setDetailAppointmentId(selectedEvent.id)
       }}
       showActions
       actions={
-        <>
-          {renderActions(event, compact)}
-          {renderClientWhatsApp(event, compact)}
-        </>
+        event.type === 'appointment' ? (
+          <>
+            {renderActions(event, compact)}
+            {renderClientWhatsApp(event, compact)}
+          </>
+        ) : null
       }
     />
   )
 
   return (
-    <div className="space-y-6 duration-700">
+    <div
+      className={`${activeView === 'daily' ? 'space-y-3 md:space-y-6' : 'space-y-6'} duration-700`}
+    >
       {confirmDialog}
       <AgendaToolbar
         view={activeView}
@@ -741,10 +759,9 @@ export const CalendarContainer: React.FC = () => {
       )}
       {!isRangeLoading && activeView === 'daily' && !hasAgendaLoadError && (
         <AgendaDailyList
-          dateLabel={formatAgendaDateLabel(dateStr)}
           now={now}
           events={eventsForSelectedDate}
-          renderEvent={(event) => renderEventPill(event, false)}
+          renderEvent={(event, isNext) => renderEventPill(event, false, isNext, true)}
         />
       )}
       {isRangeLoading && (
@@ -826,6 +843,8 @@ export const CalendarContainer: React.FC = () => {
           isAdmin={canReleaseAppointments}
           onClose={() => setRescheduleTarget(null)}
           onDone={(text) => {
+            focusAgendaAfterReschedule.current = true
+            setDetailAppointmentId(null)
             setRescheduleTarget(null)
             setMessage(text)
           }}

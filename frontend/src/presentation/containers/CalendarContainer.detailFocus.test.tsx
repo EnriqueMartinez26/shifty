@@ -8,6 +8,7 @@ import { CalendarContainer } from './CalendarContainer'
 const mockCancel = jest.fn()
 const mockConfirm = jest.fn()
 const mockRelease = jest.fn()
+const mockReschedule = jest.fn()
 const idleMutation = { mutateAsync: jest.fn(), isPending: false }
 
 // Domingo 20/09/2026, turno a las 14:00 de Argentina: no empezo.
@@ -54,7 +55,7 @@ jest.mock('../hooks/useCalendarAgenda', () => ({
   useConfirmAppointment: () => ({ mutateAsync: mockConfirm, isPending: false }),
   useMarkAbsentAppointment: () => idleMutation,
   useReleaseAppointment: () => ({ mutateAsync: mockRelease, isPending: false }),
-  useRescheduleAppointment: () => idleMutation
+  useRescheduleAppointment: () => ({ mutateAsync: mockReschedule, isPending: false })
 }))
 
 jest.mock('../hooks/useManagedStaff', () => ({
@@ -86,7 +87,7 @@ jest.mock('../hooks/useStoreWriteAccess', () => ({
 const openerOf = (clientName: string) => {
   const card = screen.getByText(clientName).closest('article')
   if (!(card instanceof HTMLElement)) throw new Error(`No encontre la tarjeta de ${clientName}`)
-  return within(card).getByRole('button', { name: 'Ver turno' })
+  return within(card).getByTestId('agenda-event-row-action')
 }
 
 const openDetail = () => {
@@ -114,6 +115,7 @@ describe('CalendarContainer - foco del detalle despues de una accion (#387)', ()
     mockCancel.mockReset()
     mockConfirm.mockReset()
     mockRelease.mockReset()
+    mockReschedule.mockReset()
     mockAppointments = [appointmentOf('confirmed')]
   })
 
@@ -190,5 +192,49 @@ describe('CalendarContainer - foco del detalle despues de una accion (#387)', ()
     expect(screen.getByRole('dialog', { name: 'Luis Propio' })).toBe(detail)
     expect(document.activeElement).toBe(action)
     expect(mockCancel).not.toHaveBeenCalled()
+  })
+
+  it('al reprogramar con éxito cierra el detalle viejo y devuelve foco a la agenda', async () => {
+    mockReschedule.mockImplementation(async () => {
+      mockAppointments = []
+    })
+    render(<CalendarContainer />)
+    const detail = openDetail()
+    fireEvent.click(within(detail).getByRole('button', { name: 'Reprogramar turno' }))
+    const form = screen.getByRole('dialog', { name: 'Reprogramar turno' })
+    fireEvent.change(within(form).getByLabelText('Nueva fecha'), {
+      target: { value: '2026-09-21' }
+    })
+    fireEvent.change(within(form).getByLabelText('Nueva hora'), {
+      target: { value: '10:30' }
+    })
+    fireEvent.click(within(form).getByRole('button', { name: 'Reprogramar' }))
+
+    await waitFor(() =>
+      expect(mockReschedule).toHaveBeenCalledWith(expect.objectContaining({ id: 'appt-1' }))
+    )
+    await waitFor(() => expect(detail).not.toBeInTheDocument())
+    expect(screen.queryByRole('dialog', { name: 'Reprogramar turno' })).not.toBeInTheDocument()
+    const agendaHeading = screen.getByRole('heading', { name: 'Agenda' })
+    await waitFor(() => expect(document.activeElement).toBe(agendaHeading))
+  })
+
+  it('si falla la reprogramación conserva el detalle y los datos editados', async () => {
+    mockReschedule.mockRejectedValue(new Error('No se pudo guardar'))
+    render(<CalendarContainer />)
+    const detail = openDetail()
+    fireEvent.click(within(detail).getByRole('button', { name: 'Reprogramar turno' }))
+    const form = screen.getByRole('dialog', { name: 'Reprogramar turno' })
+    const date = within(form).getByLabelText('Nueva fecha')
+    const time = within(form).getByLabelText('Nueva hora')
+    fireEvent.change(date, { target: { value: '2026-09-21' } })
+    fireEvent.change(time, { target: { value: '10:30' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Reprogramar' }))
+
+    await waitFor(() => expect(mockReschedule).toHaveBeenCalled())
+    expect(screen.getByRole('dialog', { name: 'Luis Propio' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Reprogramar turno' })).toBeInTheDocument()
+    expect((date as HTMLInputElement).value).toBe('2026-09-21')
+    expect((time as HTMLInputElement).value).toBe('10:30')
   })
 })
