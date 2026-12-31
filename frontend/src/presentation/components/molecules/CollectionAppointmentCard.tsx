@@ -22,6 +22,7 @@ interface CollectionAppointmentCardProps {
   startsAt: string
   status: string
   charge: AppointmentCharge
+  pendingDeposit?: { expiresAt: string | null }
   /**
    * Parte del precio del turno que son adicionales. La busqueda de Cobros trae
    * solo el importe, no el detalle (el detalle se ve en la agenda).
@@ -44,7 +45,10 @@ interface CollectionAppointmentCardProps {
 
 const chipClass = 'px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-widest'
 
-const ChargeSummary: React.FC<{ charge: AppointmentCharge }> = ({ charge }) => {
+const ChargeSummary: React.FC<{ charge: AppointmentCharge; isPendingDeposit: boolean }> = ({
+  charge,
+  isPendingDeposit
+}) => {
   if (charge.kind === 'paid') {
     return (
       <div className="flex flex-wrap gap-2 mt-2">
@@ -74,7 +78,8 @@ const ChargeSummary: React.FC<{ charge: AppointmentCharge }> = ({ charge }) => {
         className={`${chipClass} inline-block mt-2`}
         style={{ background: colors2000s.status.info.bg, color: colors2000s.status.info.text }}
       >
-        {charge.isDeposit ? 'Seña pendiente' : 'Pago pendiente'} {formatCurrency(charge.amount)}
+        {isPendingDeposit || charge.isDeposit ? 'Seña pendiente' : 'Pago pendiente'}{' '}
+        {formatCurrency(charge.amount)}
       </span>
     )
   }
@@ -124,6 +129,7 @@ export const CollectionAppointmentCard: React.FC<CollectionAppointmentCardProps>
   startsAt,
   status,
   charge,
+  pendingDeposit,
   addonsAmount = 0,
   priceAmount = null,
   latestLink,
@@ -135,6 +141,7 @@ export const CollectionAppointmentCard: React.FC<CollectionAppointmentCardProps>
   onRecordRemainder,
   onRevertRemainder
 }) => {
+  const expiry = pendingDeposit?.expiresAt
   const canCharge = charge.kind === 'unpaid' || charge.kind === 'pending'
   const canRevert = onRevertRemainder !== null && hasLiveRemainder(charge)
   return (
@@ -166,7 +173,12 @@ export const CollectionAppointmentCard: React.FC<CollectionAppointmentCardProps>
               : `Incluye adicionales por ${formatCurrency(addonsAmount)}`}
           </p>
         )}
-        <ChargeSummary charge={charge} />
+        <ChargeSummary charge={charge} isPendingDeposit={pendingDeposit !== undefined} />
+        {expiry !== null && expiry !== undefined && (
+          <p className="text-[11px] font-bold mt-1" style={{ color: colors2000s.text.secondary }}>
+            Vencimiento de la seña: <time dateTime={expiry}>{formatDateTimeEsAr(expiry)}</time>
+          </p>
+        )}
       </div>
 
       {canCharge && (

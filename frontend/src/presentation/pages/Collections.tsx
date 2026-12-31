@@ -74,9 +74,26 @@ const suggestedAmountOf = (charge: AppointmentCharge): number | null => {
 const amountToSend = (charge: AppointmentCharge, amount: number): number | undefined =>
   charge.kind === 'pending' && amount === charge.amount ? undefined : amount
 
-const CollectionsPage: React.FC = () => {
+interface CollectionAppointmentRow {
+  appointment: AppointmentSearchItem
+  /** Present only when the source identifies a pending deposit. */
+  pendingDeposit?: { expiresAt: string | null }
+}
+
+interface CollectionsAppointmentsQuery {
+  /** Already-loaded pages in source order. */
+  pages: readonly (readonly CollectionAppointmentRow[])[] | undefined
+  error: Error | null
+  fetchStatus: 'fetching' | 'paused' | 'idle'
+  isFetching: boolean
+  isLoading: boolean
+  refetch: () => Promise<unknown>
+}
+
+export const CollectionsView: React.FC<{ appointmentsQuery: CollectionsAppointmentsQuery }> = ({
+  appointmentsQuery
+}) => {
   useDocumentTitle('Cobros · Shifty')
-  const appointmentsQuery = usePaymentsAppointments()
   const { user } = useAuth()
   // La conciliacion es solo de admins (el backend le responde 403 al
   // profesional): sin ella no hay pagos pendientes que mostrarle (FF-21).
@@ -115,11 +132,7 @@ const CollectionsPage: React.FC = () => {
 
   const cardStyle = create2000sPanelStyle()
 
-  // Un completado o un ausente se sigue cobrando (regla 3): solo un turno
-  // soltado (cancelado o vencido) sale de la lista.
-  const appointments = (appointmentsQuery.error ? [] : (appointmentsQuery.data ?? []))
-    .filter((appointment) => isCollectibleStatus(appointment.status))
-    .slice(0, 20)
+  const appointments = appointmentsQuery.error ? [] : (appointmentsQuery.pages?.flat() ?? [])
 
   const summary = summaryQuery.data
   const summaryStatus =
@@ -131,7 +144,7 @@ const CollectionsPage: React.FC = () => {
           ? null
           : 'No disponible'
   const appointmentsPaused =
-    !appointmentsQuery.data &&
+    !appointmentsQuery.pages &&
     !appointmentsQuery.error &&
     appointmentsQuery.fetchStatus === 'paused'
   const appointmentCount = appointmentsPaused
@@ -317,7 +330,7 @@ const CollectionsPage: React.FC = () => {
               Sin conexión. Los turnos se consultarán cuando vuelva internet.
             </div>
           )}
-          {appointments.map((appointment) => (
+          {appointments.map(({ appointment, pendingDeposit }) => (
             <CollectionAppointmentCard
               key={appointment.public_id}
               clientName={appointment.client_name}
@@ -326,6 +339,7 @@ const CollectionsPage: React.FC = () => {
               startsAt={appointment.starts_at}
               status={appointment.status}
               charge={chargeOf(appointment)}
+              pendingDeposit={pendingDeposit}
               addonsAmount={Number(appointment.addons_amount ?? 0)}
               priceAmount={
                 appointment.price_amount === null || appointment.price_amount === undefined
@@ -415,6 +429,22 @@ const CollectionsPage: React.FC = () => {
 
       {confirmDialog}
     </div>
+  )
+}
+
+const CollectionsPage: React.FC = () => {
+  const { data, error, fetchStatus, isFetching, isLoading, refetch } = usePaymentsAppointments()
+  // Keep the legacy appointment feed separate from the ordered pending-deposit pages.
+  // Completed and absent appointments are still collectible; released ones are not.
+  const rows = data
+    ?.filter((appointment) => isCollectibleStatus(appointment.status))
+    .slice(0, 20)
+    .map((appointment) => ({ appointment }))
+  const pages = rows ? [rows] : undefined
+  return (
+    <CollectionsView
+      appointmentsQuery={{ pages, error, fetchStatus, isFetching, isLoading, refetch }}
+    />
   )
 }
 
