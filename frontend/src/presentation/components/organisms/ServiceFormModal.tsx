@@ -25,13 +25,17 @@ import {
   type ServiceDepositType
 } from '@domain/entities/Service'
 
-import { getClientValidationMessages } from '@application/validators/service.validators'
+import {
+  getClientValidationMessages,
+  MAX_SERVICE_PRICE
+} from '@application/validators/service.validators'
 
 import { getErrorMessage } from '@shared/errors/getErrorMessage'
-import { formatCurrency } from '@shared/utils/currency'
+import { formatAmountInput, parseAmountInput } from '@shared/utils/amountInput'
 import { validateServiceImage } from '@shared/utils/imageFile'
 
 import { colors2000s, buttonStyles2000s } from '../../../theme/colors'
+import { revealOnMount } from '../../lib/revealOnMount'
 import { addonsChanged, toAddonFormValues } from '../../lib/serviceAddonsForm'
 import { create2000sModalInputStyle, create2000sModalSurfaceStyle } from '../../lib/surfaceStyles'
 import type { ServiceFormValues } from '../../types/forms'
@@ -49,7 +53,7 @@ export type ServiceFormSubmitValues = ServiceFormValues & {
 }
 
 /** Estado del formulario: el mensaje es el texto tal cual se tipea. */
-type ServiceFormState = ServiceFormValues & {
+type ServiceFormState = Omit<ServiceFormValues, 'price'> & {
   requiresPriorDesign: boolean
   priorDesignMessage: string
 }
@@ -69,6 +73,8 @@ interface ServiceFormModalProps {
   readOnlyReason?: string | null
 }
 
+const PRICE_RANGE_ERROR = 'El precio tiene que ser de 0 a 10.000.000.'
+
 // Un 422 del servidor nombra el campo; nunca el texto crudo (regla 20).
 const SERVICE_FIELD_ERRORS: Partial<Record<string, string>> = {
   deposit_amount:
@@ -76,7 +82,7 @@ const SERVICE_FIELD_ERRORS: Partial<Record<string, string>> = {
   name: 'El nombre tiene que tener entre 2 y 255 caracteres.',
   description: 'La descripción es demasiado larga o tiene caracteres no permitidos.',
   duration_minutes: 'La duración tiene que ser de 1 a 480 minutos.',
-  price: 'El precio tiene que ser de 0 a 10.000.000.',
+  price: PRICE_RANGE_ERROR,
   addons: 'Revisá los adicionales: hasta 20, con nombre, sin repetir.',
   unit_price: 'El precio de un adicional tiene que ser de 0 a 1.000.000.',
   max_quantity: 'La cantidad máxima de un adicional tiene que ser de 1 a 99.'
@@ -111,7 +117,6 @@ const EMPTY_FORM: ServiceFormState = {
   name: '',
   description: '',
   durationMinutes: 30,
-  price: 0,
   color: '#3b82f6',
   imageUrl: '',
   youtubeTrailerUrl: '',
@@ -137,6 +142,10 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [formData, setFormData] = useState<ServiceFormState>(EMPTY_FORM)
+  const [priceText, setPriceText] = useState('0')
+  const priceId = useId()
+  const priceErrorId = `${priceId}-error`
+  const [priceError, setPriceError] = useState<string | null>(null)
   const priorDesignHintId = useId()
   const priorDesignCounterId = useId()
   const [imageBusy, setImageBusy] = useState(false)
@@ -144,13 +153,14 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
 
   useEffect(() => {
     setImageError(null)
+    setPriceError(null)
     if (editingService) {
       const p = editingService.toPrimitives()
+      setPriceText(String(p.price).replace('.', ','))
       setFormData({
         name: p.name,
         description: p.description || '',
         durationMinutes: p.duration_minutes,
-        price: p.price,
         color: p.color || '#3b82f6',
         imageUrl: p.image_url || '',
         youtubeTrailerUrl: p.youtube_trailer_url || '',
@@ -167,6 +177,7 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
         addons: toAddonFormValues(editingService.addons)
       })
     } else {
+      setPriceText('0')
       setFormData(EMPTY_FORM)
     }
   }, [editingService, isOpen])
@@ -184,10 +195,17 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
   const priorDesignLength = formData.priorDesignMessage.trim().length
   const priorDesignTooLong = priorDesignLength > MAX_PRIOR_DESIGN_MESSAGE_LENGTH
 
+  const parsedPrice = parseAmountInput(priceText, { allowZero: true })
+  const price = parsedPrice.ok && parsedPrice.value <= MAX_SERVICE_PRICE ? parsedPrice.value : null
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    setLoading(true)
     setError(null)
+    if (price === null) {
+      setPriceError(parsedPrice.ok ? PRICE_RANGE_ERROR : parsedPrice.error)
+      return
+    }
+    setLoading(true)
     try {
       // Sin cambios en los adicionales, la edicion no los manda: editar solo la
       // descripcion no debe tocarlos.
@@ -201,6 +219,7 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
       const sendMessage = !editingService || message !== editingService.priorDesignMessage
       await onSubmit({
         ...rest,
+        price,
         ...(sendAddons ? { addons } : {}),
         ...(sendRequires ? { requiresPriorDesign } : {}),
         ...(sendMessage ? { priorDesignMessage: message } : {})
@@ -353,20 +372,39 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 ml-1">
+                <label
+                  htmlFor={priceId}
+                  className="text-[10px] font-black uppercase tracking-widest text-gray-400 ml-1"
+                >
                   Precio ($)
                 </label>
                 <input
-                  type="number"
-                  value={formData.price}
-                  onChange={(e) =>
-                    setFormData({ ...formData, price: parseInt(e.target.value) || 0 })
-                  }
+                  id={priceId}
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="7.200,50"
+                  value={priceText}
+                  onChange={(e) => {
+                    setPriceText(e.target.value)
+                    setPriceError(null)
+                  }}
+                  aria-required="true"
+                  aria-invalid={priceError !== null}
+                  aria-describedby={priceError ? priceErrorId : undefined}
                   className="w-full rounded-xl px-4 py-3 font-bold border text-sm transition-all"
                   style={create2000sModalInputStyle()}
-                  min={0}
-                  required
                 />
+                {priceError && (
+                  <p
+                    id={priceErrorId}
+                    ref={revealOnMount}
+                    role="alert"
+                    tabIndex={-1}
+                    className="text-[11px] font-bold text-red-600 ml-1 scroll-my-4"
+                  >
+                    {priceError}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -798,7 +836,7 @@ export const ServiceFormModal: React.FC<ServiceFormModalProps> = ({
                       className="text-[10px] font-black leading-none"
                       style={{ color: formData.color }}
                     >
-                      {formatCurrency(formData.price)}
+                      {price === null ? '—' : `$ ${formatAmountInput(price)}`}
                     </p>
                   </div>
                 </div>

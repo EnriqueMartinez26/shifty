@@ -21,10 +21,12 @@ const descriptionSchema = z
   .string()
   .max(1000, 'La descripción no puede superar los 1000 caracteres')
 const durationSchema = z.number().min(5, 'Mínimo 5 minutos').max(480, 'Máximo 8 horas')
+export const MAX_SERVICE_PRICE = 10_000_000
+
 const priceSchema = z
   .number()
   .min(0, 'El precio no puede ser negativo')
-  .max(10_000_000, 'El precio no puede superar 10.000.000')
+  .max(MAX_SERVICE_PRICE, 'El precio no puede superar 10.000.000')
 const colorSchema = z
   .string()
   .regex(/^#[0-9A-F]{6}$/i, 'Color inválido')
