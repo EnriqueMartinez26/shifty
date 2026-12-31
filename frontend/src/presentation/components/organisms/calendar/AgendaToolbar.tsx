@@ -143,7 +143,7 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
     className={
       mobileList
         ? 'flex min-w-0 flex-col items-stretch justify-between gap-0.5'
-        : 'flex min-w-0 flex-col items-stretch justify-between rounded-[8px] gap-4 p-4 sm:p-6 2xl:flex-row 2xl:items-center 2xl:gap-6'
+        : 'flex min-w-0 flex-col items-stretch justify-between rounded-[8px] gap-4 p-4 sm:p-6 2xl:flex-row 2xl:flex-wrap 2xl:items-center 2xl:gap-6'
     }
     style={mobileList ? undefined : panelStyle}
   >
@@ -285,7 +285,7 @@ export const AgendaToolbar: React.FC<AgendaToolbarProps> = ({
           className="flex min-h-12 min-w-0 items-center gap-2 rounded-md px-3 text-sm font-bold"
           style={fieldStyle}
         >
-          <span>Otra fecha</span>
+          <span className="whitespace-nowrap">Otra fecha</span>
           <input
             aria-label="Otra fecha"
             type="date"

@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
+import { ANCHOS_DE_LA_BARRA, comprobarBarraDeLaAgenda } from './support/agendaToolbar'
 import { reservarCupoAuth } from './support/authBudget'
 
 // Sin traza: guardaría lo tipeado en el login y el cuerpo de /auth/login, y CI
@@ -687,6 +688,8 @@ test.describe('Agenda diaria del panel', () => {
 
     await page.getByRole('button', { name: 'Agenda del día', exact: true }).click()
     await expect(tarjeta(page, nombreLargo).getByText('Próximo', { exact: true })).toBeVisible()
+    for (const width of ANCHOS_DE_LA_BARRA) await comprobarBarraDeLaAgenda(page, width)
+    await page.setViewportSize({ width: 1440, height: 900 })
 
     simulateReadOnly = true
     await page.reload()
