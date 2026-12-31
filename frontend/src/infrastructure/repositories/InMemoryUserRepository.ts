@@ -43,6 +43,7 @@ export class InMemoryUserRepository
     const digits = query.q?.replace(/\D/g, '')
     return Array.from(this.store.values())
       .filter((u) => query.includeInactive || u.isActive)
+      .filter((u) => !query.role || u.role.getValue() === query.role)
       .filter((u) => !query.email || u.email.getValue() === query.email)
       .filter(
         (u) =>

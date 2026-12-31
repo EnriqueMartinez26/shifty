@@ -1,0 +1,205 @@
+{
+  "identidad": [
+    {
+      "caso": "AMBA, 9 contra 0 y 15",
+      "typed": "+54 9 11 5555-0001",
+      "stored": "011 15 5555-0001",
+      "same": true
+    },
+    {
+      "caso": "AMBA, 0 y 15 contra 9",
+      "typed": "011 15 5555-0001",
+      "stored": "5491155550001",
+      "same": true
+    },
+    {
+      "caso": "AMBA, sin el 0",
+      "typed": "11 15 5555-0001",
+      "stored": "5491155550001",
+      "same": true
+    },
+    {
+      "caso": "AMBA, 54 y 15",
+      "typed": "+54 11 15 5555-0001",
+      "stored": "5491155550001",
+      "same": true
+    },
+    {
+      "caso": "AMBA, 9 y 15 juntos",
+      "typed": "+54 9 11 15 5555-0001",
+      "stored": "5491155550001",
+      "same": true
+    },
+    {
+      "caso": "Tucuman, 9 contra 0 y 15",
+      "typed": "+54 9 381 555-1234",
+      "stored": "0381 15 555-1234",
+      "same": true
+    },
+    {
+      "caso": "Tucuman, 0 y 15 contra 9",
+      "typed": "0381 15 555-1234",
+      "stored": "5493815551234",
+      "same": true
+    },
+    {
+      "caso": "area de 4 digitos, 0 y 15 contra 9",
+      "typed": "02966 15 412345",
+      "stored": "5492966412345",
+      "same": true
+    },
+    {
+      "caso": "area de 4 digitos, 9 contra 0 y 15",
+      "typed": "+54 9 2966 41-2345",
+      "stored": "(02966) 15-412345",
+      "same": true
+    },
+    {
+      "caso": "area de 4 que empieza con una de 3",
+      "typed": "03435 15 412345",
+      "stored": "5493435412345",
+      "same": true
+    },
+    {
+      "caso": "ficha con puntos, celular",
+      "typed": "+54 9 11 5555-0001",
+      "stored": "011.15.5555.0001",
+      "same": true
+    },
+    {
+      "caso": "ficha con puntos, sin marca de celular",
+      "typed": "11 5555-0001",
+      "stored": "11.5555.0001",
+      "same": true
+    },
+    {
+      "caso": "ficha con espacios y guion duros",
+      "typed": "5491155550001",
+      "stored": "+54\u00a09\u202f11\u00a05555\u20110001",
+      "same": true
+    },
+    {
+      "caso": "ficha con marcas de direccion",
+      "typed": "5491155550001",
+      "stored": "\u202a+54 9 11 5555\u20130001\u202c",
+      "same": true
+    },
+    { "caso": "fijo igual", "typed": "011 4555-0001", "stored": "01145550001", "same": true },
+    {
+      "caso": "extranjero igual",
+      "typed": "+598 99 123 456",
+      "stored": "59899123456",
+      "same": true
+    },
+    {
+      "caso": "codigo de area que no existe, mismos digitos",
+      "typed": "0239 15 555-0001",
+      "stored": "0239155550001",
+      "same": true
+    },
+    {
+      "caso": "diez digitos contra celular",
+      "typed": "11 5555-0001",
+      "stored": "5491155550001",
+      "same": false
+    },
+    {
+      "caso": "celular contra diez digitos",
+      "typed": "5491155550001",
+      "stored": "1155550001",
+      "same": false
+    },
+    {
+      "caso": "fijo contra celular",
+      "typed": "011 5555-0001",
+      "stored": "5491155550001",
+      "same": false
+    },
+    {
+      "caso": "54 sin marca contra celular",
+      "typed": "+54 11 5555-0001",
+      "stored": "5491155550001",
+      "same": false
+    },
+    {
+      "caso": "54, 0 y 15",
+      "typed": "+54 011 15 5555-0001",
+      "stored": "5491155550001",
+      "same": false
+    },
+    {
+      "caso": "54, 9 y 0",
+      "typed": "+54 9 011 5555-0001",
+      "stored": "5491155550001",
+      "same": false
+    },
+    {
+      "caso": "00 de salida internacional",
+      "typed": "00 54 9 11 5555-0001",
+      "stored": "5491155550001",
+      "same": false
+    },
+    { "caso": "fragmento", "typed": "5555-0001", "stored": "5491155550001", "same": false },
+    {
+      "caso": "fragmento con 15",
+      "typed": "15 5555-0001",
+      "stored": "5491155550001",
+      "same": false
+    },
+    {
+      "caso": "codigo de area que no existe",
+      "typed": "0200 15 555-0001",
+      "stored": "5492005550001",
+      "same": false
+    },
+    {
+      "caso": "otra area",
+      "typed": "+54 9 11 5555-0001",
+      "stored": "5493415550001",
+      "same": false
+    },
+    {
+      "caso": "otro abonado",
+      "typed": "011 15 5555-0002",
+      "stored": "5491155550001",
+      "same": false
+    },
+    {
+      "caso": "ficha con interno",
+      "typed": "5491155550001",
+      "stored": "5491155550001 int 2",
+      "same": false
+    },
+    {
+      "caso": "ficha con dos numeros",
+      "typed": "5491155550001",
+      "stored": "5491155550001 / 5491155550002",
+      "same": false
+    },
+    {
+      "caso": "ficha con coma",
+      "typed": "5491155550001",
+      "stored": "54911,55550001",
+      "same": false
+    },
+    {
+      "caso": "ficha con un espacio que el servidor no separa",
+      "typed": "5491155550001",
+      "stored": "54911\u200955550001",
+      "same": false
+    }
+  ],
+  "ficha": [
+    { "caso": "digitos", "stored": "5491155550001", "digits": "5491155550001" },
+    { "caso": "simbolos", "stored": "+54 9 (11) 5555-0001", "digits": "5491155550001" },
+    { "caso": "puntos", "stored": "011.5555.0001", "digits": "01155550001" },
+    { "caso": "espacio y guion duros", "stored": "11\u00a05555\u20110001", "digits": "1155550001" },
+    { "caso": "espacio fino", "stored": "11\u200955550001", "digits": "1155550001" },
+    { "caso": "BOM invisible", "stored": "\ufeff1155550001", "digits": null },
+    { "caso": "interno", "stored": "011 5555-0001 int 2", "digits": null },
+    { "caso": "dos numeros", "stored": "1155550001 / 1155550002", "digits": null },
+    { "caso": "letras", "stored": "no tiene", "digits": null },
+    { "caso": "corto", "stored": "12345", "digits": null },
+    { "caso": "dos numeros unidos por un guion", "stored": "1155550001-1155550002", "digits": null }
+  ]
+}

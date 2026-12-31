@@ -36,3 +36,10 @@ export interface AppointmentResponseDTO {
   } | null
   addons_amount?: number | string | null
 }
+
+/** Fila de `GET /appointments/availability` (solo lo que usa el panel). */
+export interface AgendaSlotDTO {
+  staff_id: string
+  starts_at: string
+  status: 'available' | 'booked' | 'blocked'
+}

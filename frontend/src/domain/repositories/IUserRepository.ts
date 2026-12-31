@@ -9,12 +9,14 @@ import { UserRole } from '../value-objects/UserRole'
  * - `q`: 2..80 caracteres; busca en el nombre o en los digitos del telefono,
  *   nunca en el email.
  * - `email`: coincidencia exacta.
+ * - `role`: solo ese rol (`client`); sin el vienen tambien las cuentas del personal.
  * - `limit`: 1..500; el servidor corta ahi, asi que siempre se manda.
  * - `offset`: 0..1_000_000; filas a saltear para pedir la pagina siguiente.
  */
 export interface UserListQuery {
   q?: string
   email?: string
+  role?: string
   limit: number
   offset?: number
   includeInactive?: boolean

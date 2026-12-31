@@ -1025,7 +1025,10 @@ Una instrucción en lenguaje natural no es una garantía.
   exactos. Qué teléfonos son el mismo lo dice `core/panel_phone.py`: solo un
   celular con su 9 o su 15 y un código de área de ENACOM ("+54 9 11 5555-0001"
   = "011 15 5555-0001"); un fijo, diez dígitos sueltos o un pedazo quedan por
-  igualdad de dígitos. `users.phone` no se reescribe con esa clave. El alta y
+  igualdad de dígitos. El front lo repite en `shared/utils/panelPhone.ts` y los
+  dos corren los mismos casos (`panelPhone.cases.json`,
+  `test_paridad_telefono_con_el_front.py`): se cambian juntos. `users.phone` no
+  se reescribe con esa clave. El alta y
   Usuarios buscan con `clients_with_phone`, que toma antes un advisory lock por
   (tienda, teléfono) hasta el commit; todo escritor nuevo del panel pasa por
   ahí. El portal, la lista de espera y el OTP siguen por igualdad exacta y sin

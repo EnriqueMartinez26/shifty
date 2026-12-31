@@ -1,6 +1,9 @@
-import React, { useState } from 'react'
+import React, { useRef, useState } from 'react'
 
 import { Calendar, Clock, Loader2, X } from 'lucide-react'
+
+import { useDialogFocus } from '@presentation/hooks/useDialogFocus'
+import { useGuardedClose } from '@presentation/hooks/useGuardedClose'
 
 import {
   argentinaLocalToUtcIso,
@@ -51,9 +54,23 @@ export const RescheduleAppointmentModal: React.FC<RescheduleAppointmentModalProp
   onSubmit,
   onClose
 }) => {
-  const [date, setDate] = useState(() => formatArgentinaDate(currentStartsAt))
-  const [time, setTime] = useState(() => formatArgentinaTime(currentStartsAt))
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const dateRef = useRef<HTMLInputElement>(null)
+  const [initial] = useState(() => ({
+    date: formatArgentinaDate(currentStartsAt),
+    time: formatArgentinaTime(currentStartsAt)
+  }))
+  const [date, setDate] = useState(initial.date)
+  const [time, setTime] = useState(initial.time)
   const [allowOutsideSchedule, setAllowOutsideSchedule] = useState(false)
+  const { requestClose, confirmDialog } = useGuardedClose({
+    busy,
+    dirty: date !== initial.date || time !== initial.time || allowOutsideSchedule,
+    message: '¿Descartar el cambio de horario?',
+    onClose
+  })
+  // Se abre sobre el detalle del turno: sin foco propio, Escape cerraba el de abajo.
+  useDialogFocus(dialogRef, dateRef, requestClose)
 
   const newStartsAt = date && time ? argentinaLocalToUtcIso(date, time) : null
   // El panel puede mover a un horario pasado (D-20260925-01), pero entonces
@@ -69,8 +86,9 @@ export const RescheduleAppointmentModal: React.FC<RescheduleAppointmentModalProp
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
+      <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={requestClose} />
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="reschedule-title"
@@ -94,7 +112,8 @@ export const RescheduleAppointmentModal: React.FC<RescheduleAppointmentModalProp
             </p>
           </div>
           <button
-            onClick={onClose}
+            onClick={requestClose}
+            disabled={busy}
             type="button"
             aria-label="Cerrar"
             className="p-2.5"
@@ -117,6 +136,7 @@ export const RescheduleAppointmentModal: React.FC<RescheduleAppointmentModalProp
                 <Calendar size={11} /> Nueva fecha
               </label>
               <input
+                ref={dateRef}
                 id="reschedule-date"
                 type="date"
                 value={date}
@@ -174,8 +194,9 @@ export const RescheduleAppointmentModal: React.FC<RescheduleAppointmentModalProp
           <div className="flex gap-4 pt-2">
             <button
               type="button"
-              onClick={onClose}
-              className="px-6 py-3 font-black uppercase tracking-widest text-xs"
+              onClick={requestClose}
+              disabled={busy}
+              className="px-6 py-3 font-black uppercase tracking-widest text-xs disabled:opacity-50"
               style={buttonStyles2000s.default}
             >
               Volver
@@ -191,6 +212,7 @@ export const RescheduleAppointmentModal: React.FC<RescheduleAppointmentModalProp
           </div>
         </form>
       </div>
+      {confirmDialog}
     </div>
   )
 }

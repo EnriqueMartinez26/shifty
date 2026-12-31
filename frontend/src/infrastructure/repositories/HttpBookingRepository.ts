@@ -1,10 +1,11 @@
 import type { AxiosInstance } from 'axios'
 
 import { translateRepositoryError } from './BaseRepository'
-import type { AppointmentResponseDTO } from '../../application/dtos/BookingDTO'
+import type { AgendaSlotDTO, AppointmentResponseDTO } from '../../application/dtos/BookingDTO'
 import { BookingMapper } from '../../application/mappers/BookingMapper'
 import { Appointment } from '../../domain/entities/Appointment'
 import type {
+  AgendaSlot,
   AppointmentRange,
   CreateBookingInput,
   IBookingRepository,
@@ -71,6 +72,25 @@ export class HttpBookingRepository implements IBookingRepository {
       return { appointments, total: Math.max(total, appointments.length) }
     } catch (error) {
       translateRepositoryError('searchByDateRange', error)
+    }
+  }
+
+  async listFreeSlots(
+    serviceId: string,
+    date: string,
+    signal?: AbortSignal
+  ): Promise<AgendaSlot[]> {
+    try {
+      const { data } = await this.client.get<AgendaSlotDTO[]>('/appointments/availability', {
+        params: { service_id: serviceId, date },
+        signal
+      })
+      // El motivo de un bloqueo es una nota interna: no sale del repositorio.
+      return data
+        .filter((slot) => slot.status === 'available')
+        .map((slot) => ({ staffId: slot.staff_id, startsAt: slot.starts_at }))
+    } catch (error) {
+      translateRepositoryError('listFreeSlots', error)
     }
   }
 

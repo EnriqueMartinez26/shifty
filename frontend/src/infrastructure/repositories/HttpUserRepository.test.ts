@@ -241,6 +241,18 @@ describe('HttpUserRepository.list', () => {
     expect(users[0]?.id).toBe('usr-1')
   })
 
+  it('role viaja al servidor: sin el, el buscador de clientes traia al personal', async () => {
+    const get = jest.fn().mockResolvedValue({ data: [] })
+    const repository = new HttpUserRepository({ get } as unknown as AxiosInstance)
+
+    await repository.list({ q: '550001', role: 'client', limit: 50 })
+
+    expect(get).toHaveBeenCalledWith(
+      '/users/',
+      expect.objectContaining({ params: expect.objectContaining({ role: 'client' }) as unknown })
+    )
+  })
+
   it('la segunda pagina manda offset=100 (F4-03)', async () => {
     // 2026-09-30: la lista de usuarios cortaba en 200 sin forma de ver el
     // resto; no habia offset y el servidor siempre devolvia la primera pagina.
