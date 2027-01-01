@@ -11,9 +11,7 @@ Select exactly one matching PR type and add its `type:*` label:
 - [ ] `type:bug`
 - [ ] `type:feature`
 - [ ] `type:docs`
-- [ ] `type:refactor`
 - [ ] `type:chore`
-- [ ] `type:breaking-change`
 
 ## Summary
 

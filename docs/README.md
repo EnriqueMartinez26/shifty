@@ -34,4 +34,3 @@ records; check current code and decisions before treating them as policy.
 - [Responsive design](RESPONSIVE_DESIGN_SPEC.md)
 - [Route matrix](UX_LAWS_ROUTE_MATRIX.md)
 - [Legal documents](legal/)
-\n

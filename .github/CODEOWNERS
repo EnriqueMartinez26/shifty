@@ -21,7 +21,7 @@
 /backend/scripts/backup_db.py @mateoscns @EnriqueMartinez26
 /backend/scripts/restore_backup.py @mateoscns @EnriqueMartinez26
 /backend/scripts/backup_restore_drill.py @mateoscns @EnriqueMartinez26
-/deploy/systemd/             @mateoscns @EnriqueMartinez26
+/deploy/                     @mateoscns @EnriqueMartinez26
 /nginx/                      @mateoscns @EnriqueMartinez26
 /frontend/nginx.conf         @mateoscns @EnriqueMartinez26
 /.github/                     @mateoscns @EnriqueMartinez26

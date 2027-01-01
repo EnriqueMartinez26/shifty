@@ -16,6 +16,7 @@ CRITICAL_PATHS = {
     "/backend/scripts/backup_restore_drill.py",
     "/deploy/systemd/shifty-backup.service",
     "/deploy/systemd/shifty-backup.timer",
+    "/deploy/rabbitmq/rabbitmq.conf",
     "/nginx/nginx.conf",
     "/nginx/nginx.prod.conf",
     "/frontend/nginx.conf",

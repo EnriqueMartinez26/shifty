@@ -22,6 +22,7 @@ EXPECTED_STACK_PATHS = {
     "frontend/store.html",
     "frontend/tsconfig*.json",
     "frontend/vite.config.ts",
+    "deploy/rabbitmq/rabbitmq.conf",
     "nginx/Dockerfile",
     "nginx/nginx.conf",
 }
