@@ -10,7 +10,7 @@ otra (en SQLite no hay RLS).
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
@@ -76,7 +76,12 @@ async def test_el_cursor_recorre_empates_y_nulos_en_postgres(
     completo = await _senas(client, token, page_size=100)
     assert [r["public_id"] for r in completo["results"]] == esperado
     assert completo["total"] == 9
-    assert [r["deposit_expires_at"] for r in completo["results"][5:]] == [None] * 4
+    plazos = [r["deposit_expires_at"] for r in completo["results"]]
+    assert plazos[5:] == [None] * 4
+    # El instante guardado, con zona y sin perder los microsegundos.
+    assert [datetime.fromisoformat(plazo) for plazo in plazos[:5]] == [
+        AHORA + timedelta(hours=horas) for horas in (-1, 6, 6, 6, 9)
+    ]
     for tamano in (1, 2, 3, 5):
         paginas = await recorrer_senas(client, token, tamano)
         assert [i for pagina in paginas for i in pagina] == esperado, tamano

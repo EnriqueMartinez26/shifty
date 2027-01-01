@@ -153,6 +153,8 @@ async def recorrer_senas(
         )
         assert pagina["results"], "un next_cursor nunca apunta a una pagina vacia"
         paginas.append(_ids(pagina))
+        # Un cursor que no avanza tiene que fallar, no colgar la suite.
+        assert len(paginas) <= 20, "el cursor no avanza"
     return paginas
 
 
