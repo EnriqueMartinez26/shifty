@@ -14,6 +14,7 @@ from core.redis import get_availability_cache
 from core.roles import STORE_MANAGERS, has_any_role, require_roles
 from core.router import CanonicalAPIRouter
 from core.validation import PUBLIC_ID_PATTERN
+from modules.appointments.guards import internal_notes_for
 from modules.appointments.model import AppointmentStatus
 from modules.appointments.schemas import AppointmentResponse
 from modules.auth.dependencies import get_current_staff
@@ -88,7 +89,9 @@ async def book_from_waitlist(
         ends_at=appointment.ends_at,
         status=AppointmentStatus(appointment.status),
         notes=appointment.notes,
-        notes_staff=appointment.notes_staff,
+        notes_staff=internal_notes_for(
+            user, staff_id=appointment.staff_id, notes=appointment.notes_staff
+        ),
         intake_answers=appointment.intake_answers or {},
         cancelled_at=appointment.cancelled_at,
         completed_at=appointment.completed_at,

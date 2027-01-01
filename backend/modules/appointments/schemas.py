@@ -133,7 +133,8 @@ class AppointmentResponse(BaseModel):
     ends_at: datetime
     status: AppointmentStatus
     notes: Optional[str] = None
-    notes_staff: Optional[str] = None  # Notas del profesional (nuevo)
+    # Nota interna: ``None`` para quien no puede verla (``internal_notes_for``).
+    notes_staff: Optional[str] = None
     intake_answers: Dict[str, str] = Field(default_factory=dict)
     cancelled_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None

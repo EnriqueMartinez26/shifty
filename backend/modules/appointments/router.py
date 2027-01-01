@@ -35,6 +35,7 @@ from core.roles import (
 )
 from core.validation import PUBLIC_ID_PATTERN, GridDay, LocalDay
 from modules.appointments.availability import AvailabilityService
+from modules.appointments.guards import internal_notes_for
 from modules.appointments.model import Appointment, AppointmentStatus
 from modules.appointments.repository import AppointmentSearchRow, SearchCharge
 from modules.appointments.schemas import (
@@ -121,7 +122,21 @@ def get_appointment_service(
     )
 
 
-def _to_appointment_response(appointment: Appointment) -> AppointmentResponse:
+def _as_seen_by(user: User, response: AppointmentResponse) -> AppointmentResponse:
+    """La respuesta con la nota interna solo si a ``user`` le toca (#408).
+
+    Se aplica al responder, tambien sobre lo que devuelve la idempotencia: la
+    clave es de la tienda y quien repite puede tener otro rol que quien la uso.
+    """
+    visible = internal_notes_for(
+        user, staff_id=response.staff_id, notes=response.notes_staff
+    )
+    return response.model_copy(update={"notes_staff": visible})
+
+
+def _to_appointment_response(
+    appointment: Appointment, user: User
+) -> AppointmentResponse:
     service = appointment.service
     staff = appointment.staff
     return AppointmentResponse(
@@ -132,7 +147,9 @@ def _to_appointment_response(appointment: Appointment) -> AppointmentResponse:
         ends_at=appointment.ends_at,
         status=AppointmentStatus(appointment.status),
         notes=appointment.notes,
-        notes_staff=appointment.notes_staff,
+        notes_staff=internal_notes_for(
+            user, staff_id=appointment.staff_id, notes=appointment.notes_staff
+        ),
         intake_answers=appointment.intake_answers or {},
         cancelled_at=appointment.cancelled_at,
         completed_at=appointment.completed_at,
@@ -288,7 +305,7 @@ async def book_appointment(
     cache_key = _panel_cache_key("panel", user.store_id, data.idempotency_key)
     cached_res = await idempotency_guard(cache_key, redis)
     if cached_res:
-        return AppointmentResponse.model_validate(cached_res)
+        return _as_seen_by(user, AppointmentResponse.model_validate(cached_res))
 
     try:
         appointment, service, staff = await svc.book(
@@ -312,7 +329,7 @@ async def book_appointment(
         intake_answers=appointment.intake_answers or {},
     )
     await idempotency_save(cache_key, payload.model_dump(mode="json"), redis)
-    return payload
+    return _as_seen_by(user, payload)
 
 
 def _panel_cache_key(kind: str, store_id: str, key: str) -> str:
@@ -368,7 +385,7 @@ async def _book_for_client(
     cache_key = _panel_cache_key("panel-client", user.store_id, data.idempotency_key)
     cached = await idempotency_guard(cache_key, redis)
     if cached:
-        return AppointmentResponse.model_validate(cached)
+        return _as_seen_by(user, AppointmentResponse.model_validate(cached))
     try:
         appointment, service, staff = await svc.book_for_client(
             data={
@@ -401,7 +418,7 @@ async def _book_for_client(
         intake_answers=appointment.intake_answers or {},
     )
     await idempotency_save(cache_key, payload.model_dump(mode="json"), redis)
-    return payload
+    return _as_seen_by(user, payload)
 
 
 # ---------------------------------------------------------------------------
@@ -424,7 +441,7 @@ async def cancel_appointment(
     no se cancela: 409 ``APPOINTMENT_ALREADY_STARTED`` (D-20260929-05).
     """
     appointment = await svc.cancel(public_id=public_id, actor=user)
-    return _to_appointment_response(appointment)
+    return _to_appointment_response(appointment, user)
 
 
 # ---------------------------------------------------------------------------
@@ -511,7 +528,7 @@ async def release_pending_appointment(
         "Solo el dueno o administrador de la tienda puede liberar un turno",
     )
     appointment = await svc.release_pending(public_id=public_id, actor=user)
-    return _to_appointment_response(appointment)
+    return _to_appointment_response(appointment, user)
 
 
 @router.patch("/{public_id}/confirm", response_model=AppointmentResponse)
@@ -527,7 +544,7 @@ async def confirm_appointment(
         raise PermissionDeniedException("confirmar turnos")
 
     appointment = await svc.confirm(public_id=public_id, actor=user)
-    return _to_appointment_response(appointment)
+    return _to_appointment_response(appointment, user)
 
 
 @router.patch("/{public_id}/complete", response_model=AppointmentResponse)
@@ -543,7 +560,7 @@ async def complete_appointment(
         raise PermissionDeniedException("completar turnos")
 
     appointment = await svc.complete(public_id=public_id, actor=user)
-    return _to_appointment_response(appointment)
+    return _to_appointment_response(appointment, user)
 
 
 @router.patch("/{public_id}/absent", response_model=AppointmentResponse)
@@ -559,7 +576,7 @@ async def mark_absent(
         raise PermissionDeniedException("marcar ausencia")
 
     appointment = await svc.mark_absent(public_id=public_id, actor=user)
-    return _to_appointment_response(appointment)
+    return _to_appointment_response(appointment, user)
 
 
 @router.patch("/{public_id}/reschedule", response_model=AppointmentResponse)
@@ -583,7 +600,7 @@ async def reschedule_appointment(
     )
     cached = await idempotency_guard(cache_key, redis)
     if cached:
-        return AppointmentResponse.model_validate(cached)
+        return _as_seen_by(user, AppointmentResponse.model_validate(cached))
 
     try:
         new_appointment, service, staff = await svc.reschedule(
@@ -608,7 +625,7 @@ async def reschedule_appointment(
         intake_answers=new_appointment.intake_answers or {},
     )
     await idempotency_save(cache_key, payload.model_dump(mode="json"), redis)
-    return payload
+    return _as_seen_by(user, payload)
 
 
 @router.patch("/{public_id}/notes-staff", response_model=AppointmentResponse)
@@ -618,7 +635,12 @@ async def update_staff_notes(
     user: User = Depends(get_current_user),
     svc: AppointmentService = Depends(get_appointment_service),
 ) -> AppointmentResponse:
-    """Agrega o edita las notas del profesional sobre el turno. Solo STAFF o ADMIN."""
+    """Agrega o edita la nota interna del turno (``notes_staff``).
+
+    La edita quien la lee: el admin de la tienda y el profesional asignado al
+    turno (403 ``PERMISSION_DENIED`` si no). En cualquier respuesta de turnos,
+    el resto del personal recibe ``notes_staff`` en ``null``.
+    """
     if user.role not in (UserRole.ADMIN, UserRole.STAFF):
         from core.exceptions import PermissionDeniedException
 
@@ -627,7 +649,7 @@ async def update_staff_notes(
     appointment = await svc.update_staff_notes(
         public_id=public_id, notes_staff=data.notes_staff, actor=user
     )
-    return _to_appointment_response(appointment)
+    return _to_appointment_response(appointment, user)
 
 
 # ---------------------------------------------------------------------------
@@ -703,7 +725,9 @@ async def search_appointments(
     show_phone = has_any_role(user, STORE_MANAGERS)
     show_charge = _can_operate_charges(user)
     results = [
-        _to_search_result(row, show_phone=show_phone, show_charge=show_charge)
+        _to_search_result(
+            row, user=user, show_phone=show_phone, show_charge=show_charge
+        )
         for row in rows
     ]
 
@@ -742,7 +766,7 @@ def _can_operate_charges(user: User) -> bool:
 
 
 def _to_search_result(
-    row: AppointmentSearchRow, *, show_phone: bool, show_charge: bool
+    row: AppointmentSearchRow, *, user: User, show_phone: bool, show_charge: bool
 ) -> AppointmentSearchResult:
     appointment, service, staff_id, staff_name, client, cobro = row
     return AppointmentSearchResult(
@@ -751,7 +775,9 @@ def _to_search_result(
         ends_at=appointment.ends_at,
         status=AppointmentStatus(appointment.status),
         notes=appointment.notes,
-        notes_staff=appointment.notes_staff,
+        notes_staff=internal_notes_for(
+            user, staff_id=appointment.staff_id, notes=appointment.notes_staff
+        ),
         intake_answers=appointment.intake_answers or {},
         cancelled_at=appointment.cancelled_at,
         completed_at=appointment.completed_at,
