@@ -39,7 +39,6 @@ describe('BlockPreviewModal', () => {
     render(
       <BlockPreviewModal
         preview={preview}
-        reason="Vacaciones"
         busy={false}
         canCancel
         onConfirm={() => undefined}
@@ -67,7 +66,6 @@ describe('BlockPreviewModal', () => {
     render(
       <BlockPreviewModal
         preview={{ ...preview, affected: [{ ...primero!, client_phone: '123' }] }}
-        reason="Vacaciones"
         busy={false}
         canCancel
         onConfirm={() => undefined}
@@ -81,7 +79,6 @@ describe('BlockPreviewModal', () => {
     render(
       <BlockPreviewModal
         preview={preview}
-        reason="Vacaciones"
         busy={false}
         canCancel
         onConfirm={() => undefined}
@@ -92,8 +89,11 @@ describe('BlockPreviewModal', () => {
     expect(links).toHaveLength(1)
     const href = links[0]?.getAttribute('href') ?? ''
     expect(href.startsWith('https://wa.me/5491155550001?text=')).toBe(true)
-    expect(decodeURIComponent(href)).toContain('Vacaciones')
-    expect(buildWhatsAppText(preview.affected[0]!, 'Vacaciones')).toContain('10:00')
+    // #407: el motivo del bloqueo es interno; el mensaje no lo lleva.
+    expect(new URL(href).searchParams.get('text')).toBe(
+      'Hola Carla Ruiz, te aviso que tu turno de Consulta del 15/09/2026 a las 10:00 no lo vamos a poder atender. ¿Querés que lo reprogramemos?'
+    )
+    expect(buildWhatsAppText(preview.affected[0]!)).toContain('10:00')
   })
 
   it('confirmar y volver disparan sus callbacks', () => {
@@ -102,7 +102,6 @@ describe('BlockPreviewModal', () => {
     render(
       <BlockPreviewModal
         preview={preview}
-        reason="Vacaciones"
         busy={false}
         canCancel
         onConfirm={onConfirm}
@@ -122,7 +121,6 @@ describe('BlockPreviewModal', () => {
     render(
       <BlockPreviewModal
         preview={preview}
-        reason="Vacaciones"
         busy={false}
         canCancel={false}
         onConfirm={() => undefined}
@@ -143,7 +141,6 @@ describe('BlockPreviewModal: clientes sin email', () => {
     render(
       <BlockPreviewModal
         preview={{ ...preview, affected: [{ ...primero!, client_has_email: clientHasEmail }] }}
-        reason="Vacaciones"
         busy={false}
         canCancel
         onConfirm={() => undefined}

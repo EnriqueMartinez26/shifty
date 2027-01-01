@@ -934,7 +934,11 @@ def _cancellation_subject(details: dict[str, Any]) -> str:
 
 
 def _cancellation_body(details: dict[str, Any]) -> str:
-    motivo = str(details.get("block_reason") or "").strip()
+    # Solo ``client_reason``, escrito para el cliente (bulk-cancel). Nunca
+    # ``block_reason``: es interno (#407) y todavia puede venir en filas del
+    # outbox encoladas por el codigo anterior, que salen genericas. A cambio,
+    # un bulk-cancel encolado antes del deploy sale sin su motivo.
+    motivo = str(details.get("client_reason") or "").strip()
     linea_motivo = f" Motivo: {motivo}." if motivo else ""
     return (
         f"{_saludo(details)}\n\n"

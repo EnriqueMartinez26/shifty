@@ -14,7 +14,6 @@ import { bookingStatusLabel } from '../../lib/bookingStatusLabel'
 
 interface BlockPreviewModalProps {
   preview: BlockPreviewResult
-  reason: string
   busy: boolean
   /**
    * Solo un administrador puede cancelar turnos en bloque: al resto el
@@ -33,12 +32,13 @@ const blockerLabel = (blocker: string | null): string | null => {
   return null
 }
 
-export const buildWhatsAppText = (item: AffectedAppointment, reason: string): string =>
-  `Hola ${item.client_name}, te aviso que tu turno de ${item.service_name} del ${formatArgentinaDateDisplay(item.starts_at)} a las ${formatArgentinaTime(item.starts_at)} no lo vamos a poder atender (${reason}). ¿Querés que lo reprogramemos?`
+/** Mensaje al cliente: sin el motivo del bloqueo, que es interno (#407). */
+export const buildWhatsAppText = (item: AffectedAppointment): string =>
+  `Hola ${item.client_name}, te aviso que tu turno de ${item.service_name} del ${formatArgentinaDateDisplay(item.starts_at)} a las ${formatArgentinaTime(item.starts_at)} no lo vamos a poder atender. ¿Querés que lo reprogramemos?`
 
-const AffectedRow: React.FC<{ item: AffectedAppointment; reason: string }> = ({ item, reason }) => {
+const AffectedRow: React.FC<{ item: AffectedAppointment }> = ({ item }) => {
   const nota = blockerLabel(item.blocker)
-  const whatsappHref = buildWaMeUrl(item.client_phone, buildWhatsAppText(item, reason))
+  const whatsappHref = buildWaMeUrl(item.client_phone, buildWhatsAppText(item))
   return (
     <li className="flex flex-wrap items-center gap-3 p-3">
       <div className="min-w-0 flex-1">
@@ -137,7 +137,6 @@ const PreviewActions: React.FC<PreviewActionsProps> = ({
  */
 export const BlockPreviewModal: React.FC<BlockPreviewModalProps> = ({
   preview,
-  reason,
   busy,
   canCancel,
   onConfirm,
@@ -184,7 +183,7 @@ export const BlockPreviewModal: React.FC<BlockPreviewModalProps> = ({
 
         <ul className="divide-y divide-gray-100 rounded-2xl border border-gray-200">
           {preview.affected.map((item) => (
-            <AffectedRow key={item.public_id} item={item} reason={reason} />
+            <AffectedRow key={item.public_id} item={item} />
           ))}
         </ul>
 

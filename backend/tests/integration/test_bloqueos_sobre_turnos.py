@@ -198,7 +198,8 @@ async def test_confirmar_cancela_en_bloque_audita_y_avisa_por_mail(
         "cliente0-cancela@example.com",
         "cliente1-cancela@example.com",
     }
-    assert "Vacaciones" in cancelaciones[0][2]
+    # El motivo del bloqueo es interno (#407).
+    assert all("Vacaciones" not in e[2] for e in cancelaciones)
 
 
 @pytest.mark.asyncio
