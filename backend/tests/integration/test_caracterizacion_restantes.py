@@ -234,4 +234,8 @@ async def test_busqueda_de_turnos_items_y_paginado(
         # Aditivo (2026-10-16, decision de Mateo): servicios extra del turno.
         "extra_services": [],
         "services_label": "Consulta",
+        # Aditivo (2027-01-01, #405): confirmado, no depende de una sena.
+        "deposit_pending": False,
+        "deposit_channel": None,
+        "deposit_expires_at": None,
     }

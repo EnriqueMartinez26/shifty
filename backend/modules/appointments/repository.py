@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from core.database import _apply_tenant_context
-from core.keyset import before_key
+from core.keyset import after_key_nulls_last, before_key
 from core.utils import local_to_utc
 from infrastructure.persistence.models.appointment import (
     BOOKED_VIA_PORTAL,
@@ -27,9 +27,15 @@ from infrastructure.persistence.models.appointment import (
 from modules.appointments.model import Appointment, AppointmentStatus
 from modules.payments.service import ACTIVE_APPOINTMENT_STATUSES
 from modules.appointments.schemas import AppointmentFilterParams
-from modules.payments.model import AppointmentBalancePayment, OutboxMessage, Payment
+from modules.payments.model import (
+    LIVE_CHARGE_PAYMENT_STATUSES,
+    AppointmentBalancePayment,
+    OutboxMessage,
+    Payment,
+)
 from modules.payments.repository import (
     live_balance_payment_join,
+    live_charge_provider_of,
     remaining_balance_of,
 )
 from modules.services.model import Service
@@ -62,11 +68,29 @@ class SearchCharge(NamedTuple):
     remainder_amount: Decimal | None
     remainder_method: str | None
     remainder_created_at: datetime | None
+    payment_provider: str | None
+
+    def is_pending_deposit_of(self, appointment: Appointment) -> bool:
+        """El turno depende de este cobro vivo: es una sena pendiente (#405).
+
+        La misma regla en SQL esta en ``_search_conditions``. No compara
+        importes. Un cobro vivo sobre un turno ya confirmado (link del panel)
+        no es una sena pendiente.
+        """
+        return (
+            appointment.status == AppointmentStatus.PENDING_PAYMENT.value
+            and self.payment_status in LIVE_CHARGE_PAYMENT_STATUSES
+        )
 
 
 AppointmentSearchRow: TypeAlias = tuple[
     Appointment, Service, str, str, User, SearchCharge
 ]
+
+
+# Clave de una fila en el orden de la busqueda: instante (``None`` solo en el
+# modo de senas pendientes, sin vencimiento) e id.
+SearchKey: TypeAlias = tuple[datetime | None, str]
 
 
 class SearchPage(NamedTuple):
@@ -636,7 +660,36 @@ class AppointmentRepository:
                 Appointment.starts_at
                 < local_to_utc(filters.to_date + timedelta(days=1), time.min)
             )
+        if filters.pending_deposits:
+            conditions.append(
+                Appointment.status == AppointmentStatus.PENDING_PAYMENT.value
+            )
+            # Sena pendiente: ``SearchCharge.is_pending_deposit_of`` en SQL.
+            conditions.append(
+                live_charge_provider_of(Appointment.id, store_id).is_not(None)
+            )
         return conditions
+
+    @staticmethod
+    def _search_order(filters: AppointmentFilterParams) -> tuple[Any, Any]:
+        """Orden total de la busqueda; el ``id`` desempata en los dos modos."""
+        if filters.pending_deposits:
+            return Appointment.expires_at.asc().nulls_last(), Appointment.id.asc()
+        return Appointment.starts_at.desc(), Appointment.id.desc()
+
+    @staticmethod
+    def _after_condition(
+        filters: AppointmentFilterParams, after: SearchKey
+    ) -> ColumnElement[bool]:
+        """Filas que siguen a la clave ``after`` en ``_search_order``."""
+        instante, row_id = after
+        if filters.pending_deposits:
+            return after_key_nulls_last(
+                Appointment.expires_at, Appointment.id, instante, row_id
+            )
+        if instante is None:
+            raise ValueError("la clave por fecha del turno exige un instante")
+        return before_key(Appointment.starts_at, Appointment.id, instante, row_id)
 
     @staticmethod
     def _client_name_condition(
@@ -698,7 +751,7 @@ class AppointmentRepository:
         store_id: str,
         *,
         include_total: bool = True,
-        after: tuple[datetime, str] | None = None,
+        after: SearchKey | None = None,
     ) -> SearchPage:
         """
         Búsqueda avanzada con filtros dinámicos y paginación.
@@ -722,6 +775,9 @@ class AppointmentRepository:
 
         Orden ``(starts_at, id)`` descendente: el ``id`` desempata turnos a la
         misma hora para que las paginas no repitan ni salteen filas.
+
+        ``filters.pending_deposits`` (#405): solo las senas pendientes, con
+        orden y clave ``(expires_at, id)`` ascendentes y los nulos al final.
         """
         conditions = self._search_conditions(filters, store_id)
         by_client = self._client_name_condition(filters)
@@ -736,17 +792,14 @@ class AppointmentRepository:
             conteo = self._search_base([func.count(Appointment.id)], **base)
             total = int((await self.db.execute(conteo)).scalar_one())
 
-        claves = self._search_base([Appointment.id], **base).order_by(
-            Appointment.starts_at.desc(), Appointment.id.desc()
-        )
+        orden = self._search_order(filters)
+        claves = self._search_base([Appointment.id], **base).order_by(*orden)
         if after is not None:
-            claves = claves.where(
-                before_key(Appointment.starts_at, Appointment.id, *after)
-            )
+            claves = claves.where(self._after_condition(filters, after))
         else:
             claves = claves.offset((filters.page - 1) * filters.page_size)
         pagina = claves.limit(filters.page_size + 1).subquery("pagina")
-        rows = await self._search_page_rows(pagina, store_id)
+        rows = await self._search_page_rows(pagina, store_id, orden)
         return SearchPage(
             total=total,
             rows=rows[: filters.page_size],
@@ -754,9 +807,9 @@ class AppointmentRepository:
         )
 
     async def _search_page_rows(
-        self, pagina: Subquery, store_id: str
+        self, pagina: Subquery, store_id: str, orden: tuple[Any, Any]
     ) -> list[AppointmentSearchRow]:
-        """Las entidades de las filas de UNA pagina de la busqueda.
+        """Las entidades de las filas de UNA pagina de la busqueda, en su orden.
 
         El cobro del turno y su resto vivo entran en la MISMA consulta (regla
         12) por LEFT JOIN: a lo sumo uno de cada uno por turno
@@ -778,6 +831,7 @@ class AppointmentRepository:
                 AppointmentBalancePayment.amount,
                 AppointmentBalancePayment.method,
                 AppointmentBalancePayment.created_at,
+                Payment.provider,
             )
             .join(pagina, Appointment.id == pagina.c.id)
             .join(Service, Appointment.service_id == Service.id)
@@ -795,7 +849,7 @@ class AppointmentRepository:
                 live_balance_payment_join(Appointment.id, store_id),
             )
             .where(Appointment.store_id == store_id)
-            .order_by(Appointment.starts_at.desc(), Appointment.id.desc())
+            .order_by(*orden)
         )
         return [
             (

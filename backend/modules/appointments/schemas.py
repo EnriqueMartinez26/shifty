@@ -1,6 +1,6 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Annotated, Dict, List, Optional
+from typing import Annotated, Dict, List, Literal, Optional
 
 from pydantic import (
     BaseModel,
@@ -255,6 +255,8 @@ class AppointmentFilterParams(BaseModel):
     to_date: Optional[date] = None
     page: int = Field(default=1, ge=1, le=10_000)
     page_size: int = Field(default=20, ge=1, le=100)
+    # Solo senas pendientes, por vencimiento (issue #405).
+    pending_deposits: bool = False
 
 
 class AppointmentRemainderPayment(BaseModel):
@@ -305,6 +307,12 @@ class AppointmentSearchResult(BaseModel):
     # Aditivo (2026-10-14): la parte de ``price_amount`` que son adicionales.
     # Mismo criterio que el precio: solo para quien opera cobros.
     addons_amount: Optional[Decimal] = None
+    # Aditivos (issue #405): la sena de la que depende el turno, por donde se
+    # paga y hasta cuando se retiene (el plazo guardado, puede haber pasado).
+    # ``None`` los tres para quien no opera cobros.
+    deposit_pending: Optional[bool] = None
+    deposit_channel: Optional[Literal["mercadopago", "whatsapp"]] = None
+    deposit_expires_at: Optional[datetime] = None
 
 
 class AppointmentSearchResponse(BaseModel):

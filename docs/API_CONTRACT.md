@@ -236,6 +236,7 @@ Parameters:
 | query | `page_size` | no | integer | minimum=1, maximum=100, default=20 |
 | query | `include_total` | no | boolean | default=true |
 | query | `after` | no | string \| null | maxLength=200 |
+| query | `pending_deposits` | no | boolean | default=false |
 
 Responses:
 
@@ -3298,6 +3299,9 @@ Responses:
 | `remaining_amount` | string \| null | no | pattern="^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$" |
 | `remainder_payment` | AppointmentRemainderPayment \| null | no |  |
 | `addons_amount` | string \| null | no | pattern="^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$" |
+| `deposit_pending` | boolean \| null | no |  |
+| `deposit_channel` | enum("mercadopago", "whatsapp") \| null | no |  |
+| `deposit_expires_at` | string \| null | no | format="date-time" |
 
 ### AppointmentStatus
 
@@ -5088,4 +5092,4 @@ Type: `enum("admin", "staff", "receptionist", "client")`
 | `terms_version` | string \| null | no | minLength=1, maxLength=20, pattern="^[A-Za-z0-9._-]{1,20}$" |
 | `privacy_version` | string \| null | no | minLength=1, maxLength=20, pattern="^[A-Za-z0-9._-]{1,20}$" |
 
-Generado desde app.openapi() el 2026-12-27, commit a856d6cf
+Generado desde app.openapi() el 2027-01-01, commit ee98f0b8
