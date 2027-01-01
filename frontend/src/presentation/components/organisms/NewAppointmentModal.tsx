@@ -1,21 +1,18 @@
-import React, { useRef, useState } from 'react'
+import React, { useId, useRef } from 'react'
 
-import { format } from 'date-fns'
 import { Calendar, Clock, FileText, Loader2, Mail, Phone, Sparkles, User, X } from 'lucide-react'
 
-import type { CreateBookingInput } from '@domain/repositories/IBookingRepository'
+import { useDialogFocus } from '@presentation/hooks/useDialogFocus'
+import { useNewAppointmentForm } from '@presentation/hooks/useNewAppointmentForm'
 
-import { useCreateAppointment } from '@presentation/hooks/useCalendarAgenda'
-import { useManagedServices } from '@presentation/hooks/useManagedServices'
-import { useManagedStaff } from '@presentation/hooks/useManagedStaff'
-
-import { getErrorMessage } from '@shared/errors/getErrorMessage'
-import { argentinaLocalToUtcIso } from '@shared/utils/argentinaTime'
-import { createUuid } from '@shared/utils/uuid'
-
+import { AppointmentField, appointmentFieldClass } from './newAppointment/AppointmentField'
+import { ClientLookup } from './newAppointment/ClientLookup'
+import { FreeTimes } from './newAppointment/FreeTimes'
+import { OptionalField } from './newAppointment/OptionalField'
 import { buttonStyles2000s, colors2000s } from '../../../theme/colors'
 import { create2000sModalInputStyle, create2000sModalSurfaceStyle } from '../../lib/surfaceStyles'
 import { FormErrorAlert } from '../molecules/FormErrorAlert'
+import { QuerySectionFeedback } from '../molecules/QuerySectionFeedback'
 
 interface NewAppointmentModalProps {
   onClose: () => void
@@ -27,269 +24,291 @@ interface NewAppointmentModalProps {
   isProfessional?: boolean
 }
 
-type BookingDraft = Omit<CreateBookingInput, 'idempotency_key'>
+type AppointmentForm = ReturnType<typeof useNewAppointmentForm>
 
-const fieldClass = 'w-full rounded-md px-4 py-3 font-bold outline-none text-xs'
+const inputStyle = create2000sModalInputStyle()
 
-const Field: React.FC<{ icon?: React.ReactNode; label: string; children: React.ReactNode }> = ({
-  icon,
-  label,
-  children
-}) => (
-  <label className="block space-y-1.5">
-    <span
-      className="text-[10px] font-black uppercase tracking-widest ml-1 flex items-center gap-1"
-      style={{ color: colors2000s.text.secondary }}
-    >
-      {icon} {label}
-    </span>
-    {children}
-  </label>
+const ClientSection: React.FC<{
+  client: AppointmentForm['client']
+  phoneRef: React.RefObject<HTMLInputElement | null>
+  nameRef: React.RefObject<HTMLInputElement | null>
+}> = ({ client, phoneRef, nameRef }) => (
+  <>
+    <div className="space-y-2">
+      <AppointmentField icon={<Phone size={14} aria-hidden="true" />} label="Teléfono">
+        <input
+          ref={phoneRef}
+          type="tel"
+          autoComplete="off"
+          value={client.phone}
+          onChange={(e) => client.changePhone(e.target.value)}
+          className={appointmentFieldClass}
+          style={inputStyle}
+          placeholder="Ej: 11 5555 0101"
+          maxLength={30}
+          required
+        />
+      </AppointmentField>
+      {client.canSearch && (
+        <ClientLookup
+          client={client}
+          onFocusPhone={() => phoneRef.current?.focus()}
+          onFocusName={() => nameRef.current?.focus()}
+        />
+      )}
+    </div>
+    <AppointmentField icon={<User size={14} aria-hidden="true" />} label="Nombre del cliente">
+      <input
+        ref={nameRef}
+        autoComplete="off"
+        value={client.name}
+        onChange={(e) => client.setName(e.target.value)}
+        // El turno usa el nombre de la ficha: editarlo aca no tendria efecto.
+        readOnly={Boolean(client.selected?.name)}
+        className={`${appointmentFieldClass} read-only:cursor-default`}
+        style={inputStyle}
+        placeholder="Ej: Juan Pérez"
+        required
+      />
+    </AppointmentField>
+  </>
 )
 
-/**
- * Envio del alta con idempotencia por intento: un reintento con los MISMOS
- * datos (respuesta perdida, 409 transitorio) reusa la clave y el backend
- * devuelve el turno ya creado; si el formulario cambio, clave nueva, porque
- * reusarla devolveria el turno viejo cacheado en vez de crear el pedido.
- */
-const useNewAppointmentSubmit = (onClose: () => void) => {
-  const createAppointment = useCreateAppointment()
-  const [error, setError] = useState<string | null>(null)
-  // Guarda contra doble click antes de que `isPending` deshabilite el boton
-  // (mismo fix que BookingStepConfirmation.tsx).
-  const isSubmittingRef = useRef(false)
-  const lastAttemptRef = useRef<{ fp: string; key: string } | null>(null)
+const ServiceSection: React.FC<{ form: AppointmentForm; isProfessional: boolean }> = ({
+  form,
+  isProfessional
+}) => (
+  <>
+    <QuerySectionFeedback
+      loading={false}
+      loadingMessage=""
+      error={form.services.error ?? form.staff.error}
+      errorMessage="No pudimos cargar los servicios o profesionales."
+      isFetching={form.services.isFetching || form.staff.isFetching}
+      onRetry={() => Promise.all([form.services.refetch(), form.staff.refetch()])}
+    />
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <AppointmentField label="Servicio">
+        <select
+          value={form.values.serviceId}
+          onChange={(e) => form.setServiceId(e.target.value)}
+          className={appointmentFieldClass}
+          style={inputStyle}
+          required
+        >
+          <option value="">
+            {form.services.isLoading ? 'Cargando servicios…' : 'Seleccionar servicio...'}
+          </option>
+          {form.activeServices.map((service) => (
+            <option key={service.id} value={service.id}>
+              {service.name}
+            </option>
+          ))}
+        </select>
+      </AppointmentField>
+      {!isProfessional && (
+        <AppointmentField icon={<Sparkles size={14} aria-hidden="true" />} label="Profesional">
+          <select
+            value={form.values.staffId}
+            onChange={(e) => form.setStaffId(e.target.value)}
+            className={appointmentFieldClass}
+            style={inputStyle}
+          >
+            <option value="">Cualquiera</option>
+            {form.qualifiedStaff.map((member) => (
+              <option key={member.id} value={member.id}>
+                {member.displayName}
+              </option>
+            ))}
+          </select>
+        </AppointmentField>
+      )}
+    </div>
+  </>
+)
 
-  const submit = async (draft: BookingDraft) => {
-    if (isSubmittingRef.current) return
-    isSubmittingRef.current = true
-    setError(null)
+const ScheduleSection: React.FC<{ form: AppointmentForm }> = ({ form }) => (
+  <div className="space-y-3">
+    <div className="grid grid-cols-1 gap-4 min-[380px]:grid-cols-2">
+      <AppointmentField icon={<Calendar size={14} aria-hidden="true" />} label="Fecha">
+        <input
+          type="date"
+          value={form.values.date}
+          onChange={(e) => form.setDate(e.target.value)}
+          className={`${appointmentFieldClass} !px-3`}
+          style={inputStyle}
+          required
+        />
+      </AppointmentField>
+      <AppointmentField icon={<Clock size={14} aria-hidden="true" />} label="Hora">
+        <input
+          type="time"
+          value={form.values.time}
+          onChange={(e) => form.setTime(e.target.value)}
+          className={`${appointmentFieldClass} !px-3`}
+          style={inputStyle}
+          required
+        />
+      </AppointmentField>
+    </div>
+    {form.showFreeTimes && (
+      <FreeTimes
+        key={`${form.values.serviceId}-${form.values.date}`}
+        times={form.freeTimes}
+        selectedTime={form.values.time}
+        loading={form.availability.isFetching}
+        failed={form.availability.isError}
+        onSelect={form.setTime}
+      />
+    )}
+  </div>
+)
 
-    const fp = JSON.stringify(draft)
-    const key = lastAttemptRef.current?.fp === fp ? lastAttemptRef.current.key : createUuid()
-    lastAttemptRef.current = { fp, key }
+const OptionalSection: React.FC<{ form: AppointmentForm }> = ({ form }) => (
+  <div className="space-y-4">
+    <p
+      role="status"
+      className="break-words text-sm font-bold empty:hidden"
+      style={{ color: colors2000s.text.secondary }}
+    >
+      {form.notice}
+    </p>
+    <OptionalField openLabel="Agregar email">
+      <AppointmentField
+        icon={<Mail size={14} aria-hidden="true" />}
+        label="Email para avisos de este turno"
+      >
+        <input
+          type="email"
+          autoFocus
+          autoComplete="off"
+          value={form.values.email}
+          onChange={(e) => form.setEmail(e.target.value)}
+          className={appointmentFieldClass}
+          style={inputStyle}
+          placeholder="juan@email.com"
+        />
+      </AppointmentField>
+    </OptionalField>
+    <OptionalField openLabel="Agregar notas">
+      <AppointmentField icon={<FileText size={14} aria-hidden="true" />} label="Notas">
+        <textarea
+          autoFocus
+          value={form.values.notes}
+          onChange={(e) => form.setNotes(e.target.value)}
+          className={`${appointmentFieldClass} min-h-[80px] resize-none`}
+          style={inputStyle}
+          placeholder="¿Algo que el negocio deba saber?"
+        />
+      </AppointmentField>
+    </OptionalField>
+  </div>
+)
 
-    try {
-      await createAppointment.mutateAsync({ ...draft, idempotency_key: key })
-      onClose()
-    } catch (err) {
-      setError(getErrorMessage(err, 'No se pudo crear el turno.'))
-    } finally {
-      isSubmittingRef.current = false
-    }
-  }
+const actionClass =
+  'min-h-12 rounded font-black text-base disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]'
 
-  return { submit, error, loading: createAppointment.isPending }
-}
+const FormFooter: React.FC<{ form: AppointmentForm }> = ({ form }) => (
+  <div
+    className="flex-shrink-0 space-y-2 border-t px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6"
+    style={{ background: colors2000s.bg.disabled, borderColor: colors2000s.border.default }}
+  >
+    {form.missing.length > 0 && (
+      <p
+        id="new-appointment-missing"
+        className="text-sm font-bold"
+        style={{ color: colors2000s.text.secondary }}
+      >
+        Falta completar: {form.missing.join(', ')}.
+      </p>
+    )}
+    <div className="flex gap-3">
+      <button
+        type="button"
+        onClick={form.requestClose}
+        disabled={form.loading}
+        className={`${actionClass} px-4 sm:px-8`}
+        style={buttonStyles2000s.default}
+      >
+        {form.unresolved ? 'Ver la Agenda' : 'Cancelar'}
+      </button>
+      <button
+        type="submit"
+        disabled={form.loading || form.missing.length > 0}
+        aria-describedby={form.missing.length > 0 ? 'new-appointment-missing' : undefined}
+        className={`${actionClass} flex flex-1 items-center justify-center gap-2`}
+        style={buttonStyles2000s.selected}
+      >
+        {form.loading && <Loader2 size={18} className="animate-spin" aria-hidden="true" />}
+        {form.loading ? 'Creando turno…' : form.unresolved ? 'Reintentar' : 'Crear Turno'}
+      </button>
+    </div>
+  </div>
+)
 
 export const NewAppointmentModal: React.FC<NewAppointmentModalProps> = ({
   onClose,
   defaultDate,
   isProfessional = false
 }) => {
-  // El modal se monta al abrirse: el estado inicial ya es el formulario limpio.
-  const [serviceId, setServiceId] = useState('')
-  const [staffId, setStaffId] = useState('')
-  const [date, setDate] = useState(() => format(defaultDate ?? new Date(), 'yyyy-MM-dd'))
-  const [time, setTime] = useState('')
-  const [clientName, setClientName] = useState('')
-  const [clientPhone, setClientPhone] = useState('')
-  const [clientEmail, setClientEmail] = useState('')
-  const [notes, setNotes] = useState('')
-
-  const { data: services } = useManagedServices()
-  const { data: staff } = useManagedStaff()
-  const { submit, error, loading } = useNewAppointmentSubmit(onClose)
-
-  const activeServices = (services || []).filter((service) => service.isActive)
-  // Mismo criterio que el wizard publico: activo + habilitado para el servicio.
-  const qualifiedStaff = (staff || []).filter(
-    (member) => member.isActive && (!serviceId || member.serviceIds.includes(serviceId))
-  )
-  // Un profesional elegido que deja de calificar al cambiar el servicio vuelve
-  // a "Cualquiera" sin efecto: se deriva en el render.
-  const effectiveStaffId = qualifiedStaff.some((member) => member.id === staffId) ? staffId : ''
-  const canSubmit = Boolean(serviceId && date && time && clientName.trim() && clientPhone.trim())
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!canSubmit) return
-    void submit({
-      service_id: serviceId,
-      staff_id: effectiveStaffId || undefined,
-      // El dueno tipea hora ARGENTINA (F11a-01): este es el conversor
-      // sancionado para horas libres (reglas de tiempo de CLAUDE.md). Se
-      // aceptan fechas pasadas para cargar turnos atrasados (D-20260925-01).
-      starts_at: argentinaLocalToUtcIso(date, time),
-      client_name: clientName.trim(),
-      client_email: clientEmail.trim() || undefined,
-      client_phone: clientPhone.trim(),
-      notes: notes.trim() || undefined
-    })
-  }
-
-  const inputStyle = create2000sModalInputStyle()
+  const titleId = useId()
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const phoneRef = useRef<HTMLInputElement>(null)
+  const nameRef = useRef<HTMLInputElement>(null)
+  const form = useNewAppointmentForm({ onClose, defaultDate, isProfessional })
+  useDialogFocus(dialogRef, phoneRef, form.requestClose)
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
+    <div className="fixed inset-0 z-[100] flex items-end justify-center sm:items-center sm:p-4">
+      <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={form.requestClose} />
       <div
-        className="relative w-full max-w-2xl rounded-md shadow-2xl duration-200 flex flex-col overflow-hidden max-h-[90dvh]"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="relative flex max-h-[100dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-md shadow-2xl focus:outline-none sm:max-h-[90dvh] sm:rounded-md"
         style={create2000sModalSurfaceStyle()}
       >
         <div
-          className="p-4 sm:p-8 flex justify-between items-center"
+          className="flex flex-shrink-0 items-center justify-between gap-3 px-4 py-3 sm:px-6"
           style={{ background: colors2000s.bg.disabled }}
         >
-          <div>
-            <h3
-              className="text-2xl font-black uppercase tracking-tight"
-              style={{ color: colors2000s.text.primary }}
-            >
-              Nuevo Turno
-            </h3>
-            <p className="text-xs font-bold" style={{ color: colors2000s.text.secondary }}>
-              Reservá un turno manualmente para un cliente.
-            </p>
-          </div>
+          <h2
+            id={titleId}
+            className="text-xl font-black"
+            style={{ color: colors2000s.text.primary }}
+          >
+            Nuevo turno
+          </h2>
           <button
-            onClick={onClose}
+            onClick={form.requestClose}
+            disabled={form.loading}
             type="button"
-            className="p-2.5 transition-all"
+            aria-label="Cerrar nuevo turno"
+            className="flex h-11 w-11 flex-shrink-0 items-center justify-center"
             style={buttonStyles2000s.default}
           >
-            <X size={18} />
+            <X size={18} aria-hidden="true" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 sm:p-8 space-y-6">
-          <FormErrorAlert message={error} />
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label="Servicio">
-              <select
-                value={serviceId}
-                onChange={(e) => setServiceId(e.target.value)}
-                className={fieldClass}
-                style={inputStyle}
-                required
-              >
-                <option value="">Seleccionar servicio...</option>
-                {activeServices.map((service) => (
-                  <option key={service.id} value={service.id}>
-                    {service.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            {!isProfessional && (
-              <Field icon={<Sparkles size={11} />} label="Profesional">
-                <select
-                  value={effectiveStaffId}
-                  onChange={(e) => setStaffId(e.target.value)}
-                  className={fieldClass}
-                  style={inputStyle}
-                >
-                  <option value="">Cualquiera</option>
-                  {qualifiedStaff.map((member) => (
-                    <option key={member.id} value={member.id}>
-                      {member.displayName}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            )}
+        <form onSubmit={form.handleSubmit} className="flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain p-4 sm:p-6">
+            <FormErrorAlert message={form.error} />
+            {/* Lo que se cambiara con el envio en curso se perderia al cerrar; sin
+                saber si el turno quedo creado, cambiarlo seria pedir otro. */}
+            <fieldset disabled={form.loading || form.unresolved} className="min-w-0 space-y-5">
+              <ClientSection client={form.client} phoneRef={phoneRef} nameRef={nameRef} />
+              <ServiceSection form={form} isProfessional={isProfessional} />
+              <ScheduleSection form={form} />
+              <OptionalSection form={form} />
+            </fieldset>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field icon={<Calendar size={11} />} label="Fecha">
-              <input
-                type="date"
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-                className={fieldClass}
-                style={inputStyle}
-                required
-              />
-            </Field>
-            <Field icon={<Clock size={11} />} label="Hora">
-              <input
-                type="time"
-                value={time}
-                onChange={(e) => setTime(e.target.value)}
-                className={fieldClass}
-                style={inputStyle}
-                required
-              />
-            </Field>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field icon={<User size={11} />} label="Nombre del cliente">
-              <input
-                value={clientName}
-                onChange={(e) => setClientName(e.target.value)}
-                className={fieldClass}
-                style={inputStyle}
-                placeholder="Ej: Juan Pérez"
-                required
-              />
-            </Field>
-            <Field icon={<Phone size={11} />} label="Teléfono">
-              <input
-                type="tel"
-                value={clientPhone}
-                onChange={(e) => setClientPhone(e.target.value)}
-                className={fieldClass}
-                style={inputStyle}
-                placeholder="PREFIJO + NUM"
-                required
-              />
-            </Field>
-          </div>
-
-          <Field icon={<Mail size={11} />} label="Email (Opcional)">
-            <input
-              type="email"
-              value={clientEmail}
-              onChange={(e) => setClientEmail(e.target.value)}
-              className={fieldClass}
-              style={inputStyle}
-              placeholder="juan@email.com"
-            />
-          </Field>
-
-          <Field icon={<FileText size={11} />} label="Notas (Opcional)">
-            <textarea
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              className={`${fieldClass} min-h-[80px] resize-none`}
-              style={inputStyle}
-              placeholder="Algo que el negocio deba saber?"
-            />
-          </Field>
-
-          <div className="flex gap-4 pt-4">
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-12 px-8 py-4 font-black uppercase tracking-widest text-xs transition-all active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
-              style={buttonStyles2000s.default}
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              disabled={loading || !canSubmit}
-              className="min-h-12 flex-1 font-black py-4 rounded-xl transition-all uppercase tracking-widest text-xs active:scale-95 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
-              style={buttonStyles2000s.selected}
-            >
-              {loading ? <Loader2 className="w-5 h-5 animate-spin mx-auto" /> : 'Crear Turno'}
-            </button>
-          </div>
+          <FormFooter form={form} />
         </form>
       </div>
+      {form.confirmDialog}
     </div>
   )
 }

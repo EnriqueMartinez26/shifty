@@ -13,6 +13,8 @@ export interface CreateBookingInput {
   client_name: string
   client_email?: string
   client_phone: string
+  /** Ficha elegida; manda sobre el telefono. Solo la acepta de un administrador. */
+  client_id?: string
   notes?: string
   idempotency_key: string
 }
@@ -40,8 +42,21 @@ export interface AppointmentRange {
   total: number
 }
 
+/** Un horario libre de un profesional, sugerido por la grilla de la tienda. */
+export interface AgendaSlot {
+  staffId: string
+  /** Inicio en UTC (ISO). */
+  startsAt: string
+}
+
 export interface IBookingRepository {
   searchByDateRange(fromDate: string, toDate: string, pageSize?: number): Promise<AppointmentRange>
+  /**
+   * Horarios libres de un dia (`yyyy-MM-dd`, hora argentina). Es una
+   * sugerencia: la grilla aplica la antelacion minima y omite huecos que el
+   * alta del panel si acepta. Quien decide es `create`.
+   */
+  listFreeSlots(serviceId: string, date: string, signal?: AbortSignal): Promise<AgendaSlot[]>
   /** Devuelve el `public_id` del turno creado. */
   create(payload: CreateBookingInput): Promise<string>
   confirm(id: string): Promise<void>

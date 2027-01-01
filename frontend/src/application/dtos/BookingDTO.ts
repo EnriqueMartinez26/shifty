@@ -24,4 +24,22 @@ export interface AppointmentResponseDTO {
   extra_services?: { public_id: string; name: string; duration_minutes: number }[] | null
   /** "Corte + Barba"; ausente en una respuesta vieja. */
   services_label?: string | null
+  /** Proyección de cobro disponible solo para roles autorizados. */
+  price_amount?: number | string | null
+  payment_status?: string | null
+  payment_amount?: number | string | null
+  remaining_amount?: number | string | null
+  remainder_payment?: {
+    amount: number | string
+    method?: string | null
+    created_at: string
+  } | null
+  addons_amount?: number | string | null
+}
+
+/** Fila de `GET /appointments/availability` (solo lo que usa el panel). */
+export interface AgendaSlotDTO {
+  staff_id: string
+  starts_at: string
+  status: 'available' | 'booked' | 'blocked'
 }

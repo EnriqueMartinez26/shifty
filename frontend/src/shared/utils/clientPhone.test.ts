@@ -1,4 +1,4 @@
-import { isValidClientPhone } from './clientPhone'
+import { clientPhoneSearchTerm, isValidClientPhone } from './clientPhone'
 
 // Mismo criterio que core/validation.py::normalize_client_phone.
 describe('isValidClientPhone', () => {
@@ -15,5 +15,13 @@ describe('isValidClientPhone', () => {
     ['mas de 30 caracteres', '1'.repeat(31)]
   ])('rechaza %s', (_caso, phone) => {
     expect(isValidClientPhone(phone)).toBe(false)
+  })
+})
+
+describe('clientPhoneSearchTerm', () => {
+  it('busca por el final del numero, que no cambia con 54, 9, 0 ni 15', () => {
+    for (const typed of ['+54 9 11 5555-0001', '011 15 5555-0001', '5555-0001']) {
+      expect(clientPhoneSearchTerm(typed)).toBe('550001')
+    }
   })
 })

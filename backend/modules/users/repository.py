@@ -1,16 +1,18 @@
 """Consultas y escrituras de usuarios del panel. Sin commit: lo hace UserService."""
 
 import re
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from core.panel_phone import panel_phone_forms, panel_phone_key
 from core.security import hash_password_async
+from core.validation import normalize_client_phone
 from infrastructure.persistence.patch import apply_patch
 from modules.auth.service import normalize_email, revoke_sessions_for_user
-from modules.users.model import User
+from modules.users.model import User, UserRole
 
 
 def _valor_de_rol(dato: object) -> str | None:
@@ -24,6 +26,86 @@ def _valor_de_rol(dato: object) -> str | None:
 
 _LIKE_ESCAPE = "\\"
 _PHONE_SEPARATORS = re.compile(r"[\s\-\(\)\+]")
+# Lo que puede separar los digitos de un mismo telefono: lo que se tipea y lo que
+# viene en un numero pegado (espacios y guiones "duros", marcas de direccion
+# invisibles). La barra, la coma y el numeral no estan: separan dos telefonos o
+# un interno. ``replace`` anda igual en Postgres y SQLite.
+_SQL_PHONE_SEPARATORS = (
+    *(" ", "-", "(", ")", "+", ".", "\t", "\u00a0", "\u202f"),
+    *("\u2010", "\u2011", "\u2013", "\u2014"),
+    *("\u200e", "\u202a", "\u202c", "\u2066", "\u2069"),
+)
+# E.164: con mas digitos hay mas de un numero.
+_MAX_PHONE_DIGITS = 15
+# Primer entero del advisory lock del telefono de un cliente. Los otros: 7001
+# (jobs de pagos) y 0x5348 (billing); los de un solo argumento (fiado) viven en
+# otro espacio.
+_CLIENT_PHONE_LOCK_NAMESPACE = 7002
+
+
+def phone_digits(column: Any) -> ColumnElement[str]:
+    """El telefono guardado sin separadores, para comparar digitos.
+
+    Hay fichas cargadas desde Usuarios con el telefono como se tipeo. No es
+    condicion de indice: usarlo SIEMPRE junto a ``users.store_id``. Que numeros
+    son el mismo lo dice ``core.panel_phone``.
+    """
+    for separator in _SQL_PHONE_SEPARATORS:
+        column = func.replace(column, separator, "")
+    return cast(ColumnElement[str], column)
+
+
+async def clients_with_phone(
+    db: AsyncSession, store_id: str, phone: str, *, exclude_id: str | None = None
+) -> list[User]:
+    """Fichas de cliente de la tienda con ese telefono (``core.panel_phone``);
+    a lo sumo 2: alcanza para saber si hay una o es ambiguo.
+
+    Primero toma el lock de (tienda, telefono), hasta el commit o el rollback:
+    quien despues crea o edita la ficha no compite con otra alta del PANEL,
+    aunque el numero venga con otro formato. El lock va en su propia sentencia;
+    dentro del SELECT, la foto de los datos seria anterior a la espera. Se toma
+    ANTES que el de la ficha y el del profesional. En SQLite (tests) no hay lock.
+
+    El portal y la lista de espera crean clientes sin este lock: contra ellos
+    queda ``uq_users_client_phone_per_store``, que compara el texto guardado.
+    """
+    if db.bind and db.bind.dialect.name == "postgresql":
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(:namespace, hashtext(:clave))"),
+            {
+                "namespace": _CLIENT_PHONE_LOCK_NAMESPACE,
+                "clave": f"{store_id}:{panel_phone_key(phone)}",
+            },
+        )
+    # Sin ORDER BY: con LIMIT, Postgres recorria la clave primaria (todas las
+    # tiendas) en vez del indice de la tienda.
+    query = (
+        select(User)
+        .where(
+            User.store_id == store_id,
+            User.role == UserRole.CLIENT,
+            phone_digits(User.phone).in_(panel_phone_forms(phone)),
+        )
+        .limit(2)
+    )
+    if exclude_id is not None:
+        query = query.where(User.id != exclude_id)
+    return list((await db.execute(query)).scalars().all())
+
+
+def client_phone_text(phone: str) -> str:
+    """Como se guarda el telefono de un cliente: solo digitos, como el alta de
+    turnos. Lo que no es claramente UN telefono (letras, dos numeros, un
+    interno, muy corto) queda como vino: este endpoint nunca lo rechazo."""
+    digits = "".join(phone.split())
+    for separator in _SQL_PHONE_SEPARATORS:
+        digits = digits.replace(separator, "")
+    try:
+        digits = normalize_client_phone(digits)
+    except ValueError:
+        return phone
+    return digits if len(digits) <= _MAX_PHONE_DIGITS else phone
 
 
 def _like_contains(texto: str) -> str:
@@ -39,7 +121,7 @@ def _like_contains(texto: str) -> str:
 def user_search_condition(q: str, *, by_phone: bool = True) -> ColumnElement[bool]:
     """Nombre que contiene ``q`` (sin distinguir mayusculas) o, si ``q`` es un
     telefono (digitos y separadores, 2 o mas digitos), telefono que contiene
-    esos digitos (FF-20, F4-03).
+    esos digitos (FF-20, F4-03) o es el mismo celular escrito de otra forma.
 
     ``ILIKE`` no es leakproof: bajo RLS nunca es condicion de indice. La
     consulta queda acotada por ``users.store_id`` (igualdad leakproof sobre
@@ -61,7 +143,11 @@ def user_search_condition(q: str, *, by_phone: bool = True) -> ColumnElement[boo
     ]
     digitos = _PHONE_SEPARATORS.sub("", q)
     if by_phone and len(digitos) >= 2 and digitos.isdigit():
-        condiciones.append(User.phone.like(f"%{digitos}%"))
+        guardado = phone_digits(User.phone)
+        condiciones.append(guardado.like(f"%{digitos}%"))
+        formas = panel_phone_forms(digitos)
+        if len(formas) > 1:
+            condiciones.append(guardado.in_(formas))
     return or_(*condiciones)
 
 
@@ -85,6 +171,10 @@ class UserRepository:
         # neutro; ck_users_email_lower rechaza en la base a cualquier camino
         # que se olvide de normalizar.
         payload["email"] = normalize_email(str(payload["email"]))
+        if payload.get("phone") and (
+            _valor_de_rol(payload.get("role")) == UserRole.CLIENT.value
+        ):
+            payload["phone"] = client_phone_text(payload["phone"])
 
         new_user = User(
             **payload,
@@ -162,6 +252,16 @@ class UserRepository:
         # "cambio el rol" (AUD2-B3-09).
         rol_pedido = _valor_de_rol(payload.get("role"))
         rol_anterior = _valor_de_rol(user.role)
+
+        # Solo un telefono que cambia: el formulario reenvia el guardado, y
+        # normalizarlo ahi chocaba con otra ficha al editar solo el nombre.
+        telefono = payload.get("phone")
+        if (
+            telefono
+            and telefono != user.phone
+            and (rol_pedido or rol_anterior) == UserRole.CLIENT.value
+        ):
+            payload["phone"] = client_phone_text(telefono)
 
         # El router manda solo lo que vino (``exclude_unset``) y ``apply_patch``
         # distingue "vino null" de "no vino": un null borra si la columna admite

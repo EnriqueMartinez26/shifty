@@ -40,12 +40,12 @@ const originalMatchMedia = window.matchMedia
 let desktop = false
 let mediaListeners: Set<() => void>
 
-const renderShell = () =>
+const renderShell = (path = 'calendar') =>
   render(
-    <MemoryRouter initialEntries={['/dashboard/calendar']}>
+    <MemoryRouter initialEntries={[`/dashboard/${path}`]}>
       <Routes>
         <Route path="/dashboard" element={<AdminLayout />}>
-          <Route path="calendar" element={<button type="button">Acción principal</button>} />
+          <Route path="*" element={<button type="button">Acción principal</button>} />
         </Route>
       </Routes>
     </MemoryRouter>
@@ -84,6 +84,43 @@ describe('AdminLayout', () => {
     document.body.style.overflow = ''
   })
 
+  it('limits the compact brand shell to mobile Agenda and retains meaningful plan warnings', () => {
+    const view = renderShell()
+    expect(screen.queryByText('Bienvenido de nuevo')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Gestioná tus turnos, clientes y equipo en Shifty.')
+    ).not.toBeInTheDocument()
+    expect(screen.getByText('Shifty', { selector: 'span' })).toBeInTheDocument()
+    expect(screen.getByText('En línea').closest('div')).toHaveClass('sr-only')
+    view.unmount()
+    mockSubscriptionQuery = { data: { status: 'suspended' } }
+    const warning = renderShell()
+    expect(screen.getByText('Suspendida').closest('div')).not.toHaveClass('sr-only')
+    warning.unmount()
+    renderShell('clients')
+    expect(screen.getByText('Bienvenido de nuevo')).toBeInTheDocument()
+  })
+
+  it('places a mobile plan warning below the bell without sharing its 48px grid cell', () => {
+    mockSubscriptionQuery = { data: { status: 'suspended' } }
+    renderShell()
+
+    const header = screen.getByText('Shifty', { selector: 'span' }).closest('header')
+    const notificationButton = screen.getByRole('button', { name: 'Notificaciones' })
+    const warning = screen.getByText('Suspendida').closest('div')
+
+    expect(header).toHaveClass('grid-cols-[48px_minmax(0,1fr)_48px]')
+    expect(notificationButton.parentElement).toHaveClass('col-start-3', 'row-start-1')
+    expect(warning).toHaveClass('col-span-3', 'row-start-2')
+  })
+
+  it('preserves the desktop welcome on Agenda', () => {
+    desktop = true
+    renderShell()
+    expect(screen.getByText('Bienvenido de nuevo')).toBeInTheDocument()
+    expect(screen.getByText('En línea')).toBeInTheDocument()
+  })
+
   it('contiene el foco dentro del menú móvil y lo devuelve al cerrarlo con Escape', () => {
     const view = renderShell()
     const trigger = screen.getByRole('button', { name: 'Abrir menú de navegación' })
@@ -91,7 +128,7 @@ describe('AdminLayout', () => {
     const sidebar = view.container.querySelector('#admin-sidebar')
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
     expect(trigger).toHaveAttribute('aria-controls', 'admin-sidebar')
-    expect(trigger).toHaveClass('min-h-11', 'min-w-11')
+    expect(trigger).toHaveClass('min-h-12', 'min-w-12')
     expect(sidebar).toHaveAttribute('inert')
     expect(screen.queryByRole('dialog', { name: 'Menú de navegación' })).not.toBeInTheDocument()
 
@@ -182,5 +219,21 @@ describe('AdminLayout', () => {
     expect(trigger.closest('main')).not.toHaveAttribute('inert')
     screen.getByRole('link', { name: 'Agenda' }).focus()
     expect(screen.getByRole('link', { name: 'Agenda' })).toHaveFocus()
+  })
+
+  it('centers the mobile Agenda brand against the full header and keeps equal icon targets', () => {
+    renderShell()
+    const header = screen.getByText('Shifty', { selector: 'span' }).closest('header')
+    expect(header).toHaveClass('grid-cols-[48px_minmax(0,1fr)_48px]')
+    expect(screen.getByRole('button', { name: 'Abrir menú de navegación' })).toHaveClass(
+      'inline-flex',
+      'items-center',
+      'justify-center'
+    )
+    expect(screen.getByRole('button', { name: 'Notificaciones' }).parentElement).toHaveClass(
+      'flex',
+      'items-center',
+      'justify-center'
+    )
   })
 })

@@ -82,12 +82,14 @@ PRESUPUESTOS: dict[str, Presupuesto] = {
     "GET /reports/summary": Presupuesto(consultas=7, set_config=3),  # (11)
     "GET /notifications": Presupuesto(consultas=3, set_config=3),  # (3)
     # Alta del panel para un cliente (FF-04, 2026-09-24): medida al nacer.
-    "POST /appointments/ [cliente]": Presupuesto(consultas=14, set_config=4),
+    # +1 el 2026-12-28: el lock del telefono va en su propia sentencia, antes de
+    # buscar la ficha (``clients_with_phone``); en la misma leeria datos viejos.
+    "POST /appointments/ [cliente]": Presupuesto(consultas=15, set_config=4),  # (14)
     # Revision de perf/f4-back: cada forma del alta del panel con su techo;
     # una fila de una variante no cubre a las otras.
     "POST /appointments/ [cliente, cualquiera]": Presupuesto(
-        consultas=15, set_config=4
-    ),
+        consultas=16, set_config=4
+    ),  # (15)
     "POST /appointments/ [auto-turno]": Presupuesto(consultas=11, set_config=4),
     # Varios servicios en un turno (decision de Mateo, 2026-10-16). Techos
     # ESTIMADOS, no medidos: son una cota superior que CI verifica (sin

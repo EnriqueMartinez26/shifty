@@ -334,7 +334,14 @@ def _panel_booking_staff(user: User, data: AppointmentCreate) -> str | None:
     - Profesional: solo en su propia agenda (``Staff.id == User.id``, como
       acota reportes); sin ``staff_id`` se asume el suyo.
     - ``allow_outside_schedule``: solo el admin (``STORE_MANAGERS``).
+    - ``client_id``: solo el admin, el unico que puede buscar fichas.
     """
+    if data.client_id is not None:
+        require_roles(
+            user,
+            STORE_MANAGERS,
+            "Solo el dueno o administrador puede elegir la ficha del cliente",
+        )
     if data.allow_outside_schedule:
         require_roles(
             user,
@@ -373,6 +380,7 @@ async def _book_for_client(
                 "client_name": str(data.client_name),
                 "client_phone": str(data.client_phone),
                 "client_email": str(data.client_email) if data.client_email else None,
+                "client_id": data.client_id,
                 "allow_outside_schedule": data.allow_outside_schedule,
             },
             store_id=user.store_id,

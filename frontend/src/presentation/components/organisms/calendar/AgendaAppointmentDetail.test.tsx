@@ -234,4 +234,45 @@ describe('AgendaAppointmentDetail', () => {
     expect(document.activeElement).toBe(agendaHeading)
     agendaHeading.remove()
   })
+
+  it('muestra el telefono autorizado como enlace y el estado sin prefijo', () => {
+    render(
+      <AgendaAppointmentDetail
+        event={{ ...appointment, clientPhone: '5491155550001' }}
+        actions={null}
+        onClose={jest.fn()}
+      />
+    )
+
+    expect(screen.getByRole('link', { name: '5491155550001' })).toHaveAttribute(
+      'href',
+      'tel:+5491155550001'
+    )
+    expect(screen.getByText('Confirmado')).toBeInTheDocument()
+    expect(screen.queryByText(/Turno:/)).not.toBeInTheDocument()
+  })
+
+  it('sin telefono autorizado no muestra la fila', () => {
+    render(<AgendaAppointmentDetail event={appointment} actions={null} onClose={jest.fn()} />)
+
+    expect(screen.queryByText('Teléfono')).not.toBeInTheDocument()
+  })
+
+  it('con otro dialogo encima, Escape no cierra el detalle de abajo', () => {
+    const onClose = jest.fn()
+    render(
+      <>
+        <AgendaAppointmentDetail
+          event={appointment}
+          actions={<button type="button">Reprogramar turno</button>}
+          onClose={onClose}
+        />
+        <div role="dialog" aria-modal="true" aria-label="Reprogramar" />
+      </>
+    )
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Reprogramar turno' }), { key: 'Escape' })
+
+    expect(onClose).not.toHaveBeenCalled()
+  })
 })

@@ -53,6 +53,22 @@ export type AppointmentCharge =
   /** Sin cobro (o vencido): se sugiere el precio, si se conoce. */
   | { kind: 'unpaid'; suggested: number | null }
 
+interface RemainderPaymentSnapshot {
+  amount: number | string
+  method?: string | null
+  createdAt: string
+}
+
+/** Proyección opcional de cobros que la búsqueda devuelve a roles autorizados. */
+export interface AppointmentChargeSnapshot {
+  priceAmount?: number | string | null
+  paymentStatus?: string | null
+  paymentAmount?: number | string | null
+  remainingAmount?: number | string | null
+  remainderPayment?: RemainderPaymentSnapshot | null
+  addonsAmount?: number | string | null
+}
+
 const toAmount = (value: number | string | null | undefined): number | null => {
   if (value === null || value === undefined || value === '') return null
   const amount = Number(value)

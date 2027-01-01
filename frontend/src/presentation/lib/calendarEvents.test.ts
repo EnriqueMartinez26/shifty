@@ -200,6 +200,70 @@ describe('buildUnifiedEvents', () => {
       status: 'on_hold'
     })
   })
+
+  it('transporta los cobros solo al turno visible para un rol autorizado', () => {
+    const appointmentWithCharge = Appointment.fromPrimitives({
+      ...appointmentOf('appt-charge', 'Lucía Gómez', START, END).toPrimitives(),
+      price_amount: '1200.00',
+      payment_status: 'pending',
+      payment_amount: '300.00',
+      remaining_amount: '900.00',
+      remainder_payment: {
+        amount: '100.00',
+        method: 'efectivo',
+        created_at: '2026-09-20T17:30:00.000Z'
+      },
+      addons_amount: '200.00'
+    })
+
+    const [authorized] = buildUnifiedEvents({
+      appointments: [appointmentWithCharge],
+      blocks: [],
+      staffMembers,
+      canViewCharges: true
+    })
+    const [hidden] = buildUnifiedEvents({
+      appointments: [appointmentWithCharge],
+      blocks: [],
+      staffMembers,
+      canViewCharges: false
+    })
+
+    expect(authorized).toMatchObject({
+      type: 'appointment',
+      charge: {
+        paymentStatus: 'pending',
+        paymentAmount: '300.00',
+        remainingAmount: '900.00',
+        addonsAmount: '200.00',
+        calculationKind: 'pending'
+      }
+    })
+    expect(authorized).toHaveProperty('charge.remainderPayment.amount', '100.00')
+    expect(hidden).not.toHaveProperty('charge')
+  })
+
+  it('no inventa un cobro visible para payloads viejos, ausencias ni bloqueos', () => {
+    const absentWithCharge = Appointment.fromPrimitives({
+      ...appointmentOf('appt-abs', 'Pedro', START, END, { status: 'absent' }).toPrimitives(),
+      price_amount: '1200.00',
+      payment_status: 'approved',
+      payment_amount: '1200.00',
+      remaining_amount: '0.00',
+      remainder_payment: null,
+      addons_amount: '0.00'
+    })
+    const events = buildUnifiedEvents({
+      appointments: [appointmentOf('legacy', 'Ana', START, END), absentWithCharge],
+      blocks: [blockOf('block', START, END)],
+      staffMembers,
+      canViewCharges: true
+    })
+
+    expect(events.find((event) => event.id === 'legacy')).not.toHaveProperty('charge')
+    expect(events.find((event) => event.id === 'appt-abs')).not.toHaveProperty('charge')
+    expect(events.find((event) => event.id === 'block')).not.toHaveProperty('charge')
+  })
 })
 
 describe('groupEventsByDay', () => {

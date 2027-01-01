@@ -1,4 +1,5 @@
 import type { AddonQuantity } from '../value-objects/AddonSelection'
+import type { AppointmentChargeSnapshot } from '../value-objects/AppointmentCharge'
 import { BookingTimeSpan } from '../value-objects/BookingTimeSpan'
 import { UserId } from '../value-objects/UserId'
 
@@ -27,6 +28,8 @@ interface AppointmentProps {
   addons: readonly AddonQuantity[]
   /** "Corte + Barba" con varios servicios; si no, el nombre del servicio. */
   servicesLabel: string
+  /** Ausente en payloads viejos; nulo en los campos de cobro puede ser legítimo. */
+  charge?: AppointmentChargeSnapshot
 }
 
 export class Appointment {
@@ -51,7 +54,29 @@ export class Appointment {
     notes: string | null
     addons?: readonly AddonQuantity[] | null
     services_label?: string | null
+    price_amount?: number | string | null
+    payment_status?: string | null
+    payment_amount?: number | string | null
+    remaining_amount?: number | string | null
+    remainder_payment?: {
+      amount: number | string
+      method?: string | null
+      created_at: string
+    } | null
+    addons_amount?: number | string | null
   }): Appointment {
+    const chargeFields = [
+      'price_amount',
+      'payment_status',
+      'payment_amount',
+      'remaining_amount',
+      'remainder_payment',
+      'addons_amount'
+    ] as const
+    const hasChargeProjection = chargeFields.some((field) =>
+      Object.prototype.hasOwnProperty.call(props, field)
+    )
+
     return new Appointment({
       id: UserId.create(props.public_id),
       serviceId: props.service_id,
@@ -70,7 +95,24 @@ export class Appointment {
         quantity: addon.quantity
       })),
       // Una respuesta vieja no lo trae: el turno es de un solo servicio.
-      servicesLabel: props.services_label || props.service_name
+      servicesLabel: props.services_label || props.service_name,
+      charge: hasChargeProjection
+        ? {
+            priceAmount: props.price_amount,
+            paymentStatus: props.payment_status,
+            paymentAmount: props.payment_amount,
+            remainingAmount: props.remaining_amount,
+            remainderPayment:
+              props.remainder_payment === undefined || props.remainder_payment === null
+                ? props.remainder_payment
+                : {
+                    amount: props.remainder_payment.amount,
+                    method: props.remainder_payment.method,
+                    createdAt: props.remainder_payment.created_at
+                  },
+            addonsAmount: props.addons_amount
+          }
+        : undefined
     })
   }
 
@@ -114,6 +156,9 @@ export class Appointment {
   get servicesLabel(): string {
     return this.props.servicesLabel
   }
+  get charge(): AppointmentChargeSnapshot | undefined {
+    return this.props.charge
+  }
 
   // Los mutadores confirm() / markAbsent() / complete() / reschedule() se
   // eliminaron a proposito: mutaban el estado a mano (reschedule() forzaba
@@ -124,6 +169,7 @@ export class Appointment {
   // que es la unica autoridad sobre el estado del turno.
 
   toPrimitives() {
+    const charge = this.props.charge
     return {
       public_id: this.props.id.getValue(),
       service_id: this.props.serviceId,
@@ -138,7 +184,26 @@ export class Appointment {
       status: this.props.status,
       notes: this.props.notes,
       addons: this.props.addons.map((addon) => ({ ...addon })),
-      services_label: this.props.servicesLabel
+      services_label: this.props.servicesLabel,
+      ...(charge?.priceAmount !== undefined ? { price_amount: charge.priceAmount } : {}),
+      ...(charge?.paymentStatus !== undefined ? { payment_status: charge.paymentStatus } : {}),
+      ...(charge?.paymentAmount !== undefined ? { payment_amount: charge.paymentAmount } : {}),
+      ...(charge?.remainingAmount !== undefined
+        ? { remaining_amount: charge.remainingAmount }
+        : {}),
+      ...(charge?.remainderPayment !== undefined
+        ? {
+            remainder_payment:
+              charge.remainderPayment === null
+                ? null
+                : {
+                    amount: charge.remainderPayment.amount,
+                    method: charge.remainderPayment.method,
+                    created_at: charge.remainderPayment.createdAt
+                  }
+          }
+        : {}),
+      ...(charge?.addonsAmount !== undefined ? { addons_amount: charge.addonsAmount } : {})
     }
   }
 }

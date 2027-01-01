@@ -1,28 +1,19 @@
 import React from 'react'
 
-import { formatArgentinaTime } from '@shared/utils/argentinaTime'
-
 import { colors2000s } from '../../../../theme/colors'
-import { bookingStatusLabel } from '../../../lib/bookingStatusLabel'
-import { toInstantIso, type UnifiedCalendarEvent } from '../../../lib/calendarEvents'
+import type { UnifiedCalendarEvent } from '../../../lib/calendarEvents'
 
 interface AgendaDailyListProps {
-  dateLabel: string
   now: Date
   events: readonly UnifiedCalendarEvent[]
-  renderEvent: (event: UnifiedCalendarEvent) => React.ReactNode
+  renderEvent: (event: UnifiedCalendarEvent, isNext: boolean) => React.ReactNode
 }
 
 const NEXT_BOOKING_STATUSES = new Set(['pending', 'pending_payment', 'confirmed'])
 
 const isAppointmentRecord = (event: UnifiedCalendarEvent): boolean => event.type !== 'block'
 
-export const AgendaDailyList: React.FC<AgendaDailyListProps> = ({
-  dateLabel,
-  now,
-  events,
-  renderEvent
-}) => {
+export const AgendaDailyList: React.FC<AgendaDailyListProps> = ({ now, events, renderEvent }) => {
   const sortedEvents = [...events].sort(
     (left, right) => left.startsAt.getTime() - right.startsAt.getTime()
   )
@@ -41,39 +32,37 @@ export const AgendaDailyList: React.FC<AgendaDailyListProps> = ({
   )
 
   return (
-    <section aria-labelledby="agenda-daily-heading" className="min-w-0 space-y-4">
+    <section aria-labelledby="agenda-daily-heading" className="min-w-0 space-y-2">
       <div
-        className="rounded-[8px] border p-4 sm:p-5"
-        style={{ background: 'white', borderColor: colors2000s.border.light }}
+        className="flex min-w-0 items-center justify-between border-b pb-1"
+        style={{ borderColor: colors2000s.border.light }}
       >
         <h3
           id="agenda-daily-heading"
+          data-testid="agenda-daily-list-heading"
           tabIndex={-1}
           data-agenda-detail-focus-heading=""
-          className="break-words text-xl font-black focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)] sm:text-2xl"
+          className="min-w-0 break-words text-sm font-black leading-tight focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand-accent)]"
           style={{ color: colors2000s.text.primary }}
         >
-          {dateLabel}
+          Turnos
         </h3>
-        <p className="mt-2 text-base font-bold" style={{ color: colors2000s.text.secondary }}>
-          Turnos registrados: {appointmentEvents.length}
-        </p>
-        <p
-          className="mt-2 break-words text-base font-bold"
+        <span
           role="status"
-          style={{ color: colors2000s.text.primary }}
+          aria-label={`${appointmentEvents.length} turnos`}
+          data-testid="agenda-daily-count"
+          className="m-0 text-xs font-bold"
+          style={{ color: colors2000s.text.secondary }}
         >
-          {nextAppointment
-            ? `Próximo: ${formatArgentinaTime(toInstantIso(nextAppointment.startsAt))} · ${nextAppointment.title} · ${bookingStatusLabel(nextAppointment.status)}`
-            : 'No hay próximos turnos para esta fecha.'}
-        </p>
+          {appointmentEvents.length}
+        </span>
       </div>
 
       {visibleEvents.length > 0 && (
-        <ol className="m-0 grid min-w-0 list-none gap-3 p-0">
+        <ol className="m-0 grid min-w-0 list-none gap-2 p-0">
           {visibleEvents.map((event) => (
             <li key={`${event.type}-${event.id}`} className="min-w-0">
-              {renderEvent(event)}
+              {renderEvent(event, event === nextAppointment)}
             </li>
           ))}
         </ol>
@@ -81,7 +70,7 @@ export const AgendaDailyList: React.FC<AgendaDailyListProps> = ({
 
       {visibleEvents.length === 0 && attendedEvents.length === 0 && (
         <p
-          className="rounded-[8px] border p-5 text-base font-bold"
+          className="rounded-[8px] border p-4 text-base font-bold"
           style={{
             background: 'white',
             borderColor: colors2000s.border.light,
@@ -94,7 +83,7 @@ export const AgendaDailyList: React.FC<AgendaDailyListProps> = ({
 
       {attendedEvents.length > 0 && (
         <details
-          className="rounded-[8px] border p-4"
+          className="rounded-[8px] border p-3"
           style={{ background: 'white', borderColor: colors2000s.border.light }}
         >
           <summary
@@ -107,7 +96,7 @@ export const AgendaDailyList: React.FC<AgendaDailyListProps> = ({
           <ol className="m-0 grid min-w-0 list-none gap-3 p-0">
             {attendedEvents.map((event) => (
               <li key={`${event.type}-${event.id}`} className="min-w-0">
-                {renderEvent(event)}
+                {renderEvent(event, event === nextAppointment)}
               </li>
             ))}
           </ol>

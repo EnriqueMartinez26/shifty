@@ -6,7 +6,42 @@ import type { CreateUserInput } from '../../domain/use-cases/user/CreateUserUseC
 import { UserRole } from '../../domain/value-objects/UserRole'
 import apiClient from '../../infrastructure/http/client'
 import { HttpUserRepository } from '../../infrastructure/repositories/HttpUserRepository'
+import { clientPhoneDigits, clientPhoneSearchTerm } from '../../shared/utils/clientPhone'
+import { displayableEmail } from '../../shared/utils/deliverableEmail'
+import {
+  matchClientPhone,
+  storedPhoneDigits,
+  type ClientPhoneMatch
+} from '../../shared/utils/panelPhone'
 import { createUserSchema } from '../validators/user.validators'
+
+/** Lo minimo de una ficha para elegirla al cargar un turno. */
+export interface ClientCandidate {
+  id: string
+  /** null si la ficha no tiene nombre ni apellido. */
+  name: string | null
+  phone: string
+  /** Solo una casilla real; el email tecnico (`.noreply`) sale como null. */
+  email: string | null
+  isActive: boolean
+  /**
+   * `same`: el alta usa esta ficha aunque no se la elija, asi que no se puede
+   * cargar como otro cliente. Los demas son sugerencias.
+   */
+  match: ClientPhoneMatch
+  /** Lo que viaja al elegirla; null si el alta la rechaza (ver `storedPhoneDigits`). */
+  phoneDigits: string | null
+}
+
+export interface ClientPhoneMatches {
+  candidates: ClientCandidate[]
+  /** El servidor lleno la pagina: puede haber mas coincidencias sin mostrar. */
+  truncated: boolean
+  /** Ni preguntando por el numero entero se sabe si falta una ficha `same`. */
+  sameUnresolved: boolean
+}
+
+const CLIENT_PHONE_SEARCH_LIMIT = 50
 
 /**
  * Service to manage User operations.
@@ -63,6 +98,54 @@ export class UserService extends BaseService<User> {
    */
   async listUsers(query: UserListQuery, signal?: AbortSignal): Promise<User[]> {
     return await this.execute(() => this.repository.list(query, signal), 'listUsers')
+  }
+
+  /**
+   * Finds the store's clients whose phone matches what the user typed, the
+   * same phone first. Inactive clients are included: booking with their phone
+   * uses their record. Only store admins may call it (403 for the rest).
+   *
+   * @param phone Phone as typed, in any format.
+   * @param signal Cancels the request (react-query passes its own).
+   */
+  async findClientsByPhone(phone: string, signal?: AbortSignal): Promise<ClientPhoneMatches> {
+    const search = (q: string) =>
+      this.listUsers(
+        { q, role: 'client', limit: CLIENT_PHONE_SEARCH_LIMIT, includeInactive: true },
+        signal
+      )
+    const isFull = (page: User[]) => page.length >= CLIENT_PHONE_SEARCH_LIMIT
+    const term = clientPhoneSearchTerm(phone)
+    const digits = clientPhoneDigits(phone)
+    const page = await search(term)
+    // Con la pagina llena, la ficha de ese mismo telefono pudo quedar afuera y
+    // el alta la usaria igual. Con el numero entero el servidor devuelve todas
+    // las formas de ese telefono (`panel_phone_forms`), las que mira el alta.
+    const exact = isFull(page) && digits !== term ? await search(digits) : page
+    const users = [...new Map([...exact, ...page].map((user) => [user.id, user])).values()]
+    const candidates = users.flatMap((user): ClientCandidate[] => {
+      const match = user.phone ? matchClientPhone(phone, user.phone) : null
+      if (!user.phone || !match) return []
+      const email = user.email.getValue()
+      return [
+        {
+          id: user.id,
+          name: [user.firstName, user.lastName].filter(Boolean).join(' ') || null,
+          phone: user.phone,
+          email: displayableEmail(email),
+          isActive: user.isActive,
+          match,
+          phoneDigits: storedPhoneDigits(user.phone)
+        }
+      ]
+    })
+    return {
+      candidates: (['same', 'likely', 'partial'] as const).flatMap((match) =>
+        candidates.filter((candidate) => candidate.match === match)
+      ),
+      truncated: isFull(page),
+      sameUnresolved: isFull(exact)
+    }
   }
 
   /**

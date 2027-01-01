@@ -5,6 +5,11 @@
 
 import type { Appointment } from '@domain/entities/Appointment'
 import { formatAddonsLabel } from '@domain/value-objects/AddonSelection'
+import {
+  appointmentChargeOf,
+  type AppointmentCharge,
+  type AppointmentChargeSnapshot
+} from '@domain/value-objects/AppointmentCharge'
 import { isBookingStatus } from '@domain/value-objects/BookingStatus'
 
 import type { AppointmentBlock } from '@application/services/AppointmentBlocksService'
@@ -13,25 +18,31 @@ import { formatArgentinaDate } from '@shared/utils/argentinaTime'
 
 import { reportUnknownStatus } from './reportUnreadableInstant'
 
+type CalendarAppointmentBase = {
+  id: string
+  staffId: string
+  staffName: string
+  title: string
+  subtitle: string
+  startsAt: Date
+  endsAt: Date
+  status: string
+  /** Solo llega para administradores (dato personal). */
+  clientPhone: string | null
+  /** Recibe avisos por email; sin el, al cancelar se sugiere WhatsApp. */
+  clientHasEmail: boolean
+  serviceId: string
+  /** "Strass x6, Diseño x1"; ausente si el turno no tiene adicionales. */
+  addonsLabel?: string
+}
+
 export type UnifiedCalendarEvent =
-  | {
-      id: string
-      type: 'appointment' | 'absence'
-      staffId: string
-      staffName: string
-      title: string
-      subtitle: string
-      startsAt: Date
-      endsAt: Date
-      status: string
-      /** Solo llega para administradores (dato personal). */
-      clientPhone: string | null
-      /** Recibe avisos por email; sin el, al cancelar se sugiere WhatsApp. */
-      clientHasEmail: boolean
-      serviceId: string
-      /** "Strass x6, Diseño x1"; ausente si el turno no tiene adicionales. */
-      addonsLabel?: string
-    }
+  | (CalendarAppointmentBase & {
+      type: 'appointment'
+      /** Solo se adjunta con proyección disponible y permiso de cobros. */
+      charge?: AppointmentChargeSnapshot & { calculationKind: AppointmentCharge['kind'] }
+    })
+  | (CalendarAppointmentBase & { type: 'absence' })
   | {
       id: string
       type: 'block'
@@ -66,13 +77,16 @@ interface UnifiedEventSources {
   /** Bloqueos ya recortados al rango visible. */
   blocks: readonly AppointmentBlock[]
   staffMembers: readonly { id: string; displayName: string }[] | undefined
+  /** La búsqueda devuelve los campos de cobro a admin, profesional y global. */
+  canViewCharges?: boolean
 }
 
 /** Por inicio y, a igual inicio, bloqueo, ausencia y turno (`eventPriority`). */
 export const buildUnifiedEvents = ({
   appointments,
   blocks,
-  staffMembers
+  staffMembers,
+  canViewCharges = false
 }: UnifiedEventSources): UnifiedCalendarEvent[] => {
   const appointmentEvents: UnifiedCalendarEvent[] = appointments.map((appointment) => {
     // Un estado nuevo del backend se muestra crudo y sin acciones; esto
@@ -80,9 +94,8 @@ export const buildUnifiedEvents = ({
     if (!isBookingStatus(appointment.status)) {
       reportUnknownStatus('agenda', appointment.status)
     }
-    return {
+    const baseEvent: CalendarAppointmentBase = {
       id: appointment.id,
-      type: appointment.status === 'absent' ? 'absence' : 'appointment',
       staffId: appointment.staffId,
       // Primero el nombre autoritativo que manda el backend (del join, vale
       // aunque el profesional este dado de baja o el listado de staff no
@@ -101,6 +114,29 @@ export const buildUnifiedEvents = ({
       clientHasEmail: appointment.clientHasEmail !== false,
       serviceId: appointment.serviceId,
       addonsLabel: formatAddonsLabel(appointment.addons) || undefined
+    }
+
+    if (appointment.status === 'absent') return { ...baseEvent, type: 'absence' }
+
+    const charge = appointment.charge
+    const chargeDetails =
+      canViewCharges && charge
+        ? appointmentChargeOf({
+            appointmentStatus: appointment.status,
+            priceAmount: charge.priceAmount,
+            paymentStatus: charge.paymentStatus,
+            paymentAmount: charge.paymentAmount,
+            remainingAmount: charge.remainingAmount,
+            remainderAmount: charge.remainderPayment?.amount
+          })
+        : undefined
+
+    return {
+      ...baseEvent,
+      type: 'appointment',
+      ...(charge && chargeDetails
+        ? { charge: { ...charge, calculationKind: chargeDetails.kind } }
+        : {})
     }
   })
 

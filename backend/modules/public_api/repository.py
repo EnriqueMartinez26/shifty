@@ -41,6 +41,7 @@ from modules.services.selection import NO_EXTRA_SERVICES, ExtraServices
 from modules.staff.model import Staff, StaffBlock, StaffServiceModel
 from modules.stores.model import Store
 from modules.users.model import User, UserRole
+from modules.users.repository import clients_with_phone
 
 # Los clientes creados en el booking publico NO inician sesion (login/reset les
 # esta negado), asi que su hash de password nunca se verifica. Se computa UNA
@@ -455,7 +456,6 @@ class PublicRepository:
         *,
         lock_existing: bool,
     ) -> tuple[User, bool]:
-        email = normalize_email(email) if email else None
         # Dos clientes con el mismo telefono (alta vieja sin unicidad) rompian
         # con MultipleResultsFound -> 500. Se toma el mas reciente.
         consulta = (
@@ -475,7 +475,13 @@ class PublicRepository:
 
         if existing:
             return existing, False
+        return await self.create_client(store_id, phone, name, email), True
 
+    async def create_client(
+        self, store_id: str, phone: str, name: str, email: str | None
+    ) -> User:
+        """Ficha nueva, para quien ya busco y no encontro ninguna."""
+        email = normalize_email(email) if email else None
         technical_email = email or technical_client_email(phone, store_id)
         new_client = User(
             email=technical_email,
@@ -487,7 +493,7 @@ class PublicRepository:
         )
         self.db.add(new_client)
         await self.db.flush()
-        return new_client, True
+        return new_client
 
     async def count_future_bookings(
         self, store_id: str, client_id: str, now: datetime
@@ -992,6 +998,26 @@ class PublicRepository:
             .limit(1)
         )
         return result.scalars().first()
+
+    async def get_client_by_id(self, store_id: str, client_id: str) -> User | None:
+        result = await self.db.execute(
+            select(User).where(
+                User.id == client_id,
+                User.store_id == store_id,
+                User.role == UserRole.CLIENT,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def clients_with_phone_digits(self, store_id: str, phone: str) -> list[User]:
+        """Fichas con ese telefono, con el lock que ordena las altas del panel
+        (``clients_with_phone``).
+
+        SOLO para el panel. El portal y el OTP buscan por igualdad exacta:
+        sumar esto a uno solo de esos caminos dejaria que un codigo mandado a
+        otra casilla abra los turnos del cliente real.
+        """
+        return await clients_with_phone(self.db, store_id, phone)
 
     async def get_client_appointments(
         self, client_id: str, store_id: str, *, limit: int

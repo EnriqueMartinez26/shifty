@@ -1015,6 +1015,26 @@ Una instrucción en lenguaje natural no es una garantía.
   `uq_users_client_phone_per_store` (`role = 'client' AND phone IS NOT NULL`;
   el personal puede compartir el teléfono del local). La migración que lo crea
   se detiene con el conteo si ya hay duplicados: no borra ni elige por nadie.
+  El índice compara el texto guardado y hay fichas con símbolos ("+54 9 11
+  5555-1234", cargadas desde Usuarios, que desde el 2026-12-27 guarda el
+  teléfono de un cliente normalizado). El alta del panel
+  (`AppointmentService._panel_client`) usa la ficha elegida (`client_id`, solo
+  administradores; si no tiene ese teléfono, 409 `CLIENT_PHONE_MISMATCH`); si
+  no, la única con ese teléfono, y con dos posibles es 409
+  `CLIENT_PHONE_AMBIGUOUS` sin escribir nada, aunque una tenga los dígitos
+  exactos. Qué teléfonos son el mismo lo dice `core/panel_phone.py`: solo un
+  celular con su 9 o su 15 y un código de área de ENACOM ("+54 9 11 5555-0001"
+  = "011 15 5555-0001"); un fijo, diez dígitos sueltos o un pedazo quedan por
+  igualdad de dígitos. El front lo repite en `shared/utils/panelPhone.ts` y los
+  dos corren los mismos casos (`panelPhone.cases.json`,
+  `test_paridad_telefono_con_el_front.py`): se cambian juntos. `users.phone` no
+  se reescribe con esa clave. El alta y
+  Usuarios buscan con `clients_with_phone`, que toma antes un advisory lock por
+  (tienda, teléfono) hasta el commit; todo escritor nuevo del panel pasa por
+  ahí. El portal, la lista de espera y el OTP siguen por igualdad exacta y sin
+  ese lock: cambiar uno solo dejaría que un código mandado a otra casilla abra
+  turnos ajenos. (`test_ficha_con_telefono_con_simbolos.py`,
+  `test_panel_phone.py`, `test_pg_alta_del_panel_para_cliente.py`)
   El email de un cliente también es único POR TIENDA
   (`uq_users_client_email_per_store`, PV-01, 2026-09-25): el mismo email
   reserva en todas las tiendas que quiera, cada una con su ficha, y el 409 ya

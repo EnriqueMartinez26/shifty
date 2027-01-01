@@ -164,6 +164,110 @@ describe('UserService', () => {
     })
   })
 
+  describe('findClientsByPhone', () => {
+    const client = (id: string, phone: string | null, extra: { email?: string } = {}) =>
+      User.fromPrimitives({
+        id,
+        email: extra.email ?? `${id}@example.com`,
+        firstName: 'Ana',
+        lastName: null,
+        phone,
+        role: 'client',
+        isActive: true,
+        createdAt: new Date().toISOString()
+      })
+
+    it('pide solo clientes, por el final del telefono, y reenvia la senal', async () => {
+      mockRepository.list.mockResolvedValue([])
+      const { signal } = new AbortController()
+
+      const result = await service.findClientsByPhone('+54 9 11 5555-0001', signal)
+
+      expect(mockRepository.list).toHaveBeenCalledWith(
+        { q: '550001', role: 'client', limit: 50, includeInactive: true },
+        signal
+      )
+      expect(result).toEqual({ candidates: [], truncated: false, sameUnresolved: false })
+    })
+
+    it('devuelve lo minimo, el mismo telefono primero, y nunca el email tecnico', async () => {
+      mockRepository.list.mockResolvedValue([
+        client('otra-area', '5493415550001'),
+        client('ilegible', '15155550001'),
+        client('misma', '5491155550001', { email: '5491155550001@store1.noreply' }),
+        client('con-simbolos', '+54 9 11 5555-0001')
+      ])
+
+      const { candidates } = await service.findClientsByPhone('11 5555-0001')
+
+      expect(candidates.map(({ id, match }) => [id, match])).toEqual([
+        ['misma', 'likely'],
+        ['con-simbolos', 'likely'],
+        ['ilegible', 'partial']
+      ])
+      expect(candidates[0]).toEqual({
+        id: 'misma',
+        name: 'Ana',
+        phone: '5491155550001',
+        email: null,
+        isActive: true,
+        match: 'likely',
+        phoneDigits: '5491155550001'
+      })
+
+      const nacional = await service.findClientsByPhone('011 15 5555-0001')
+      expect(nacional.candidates.map(({ id, match }) => [id, match])).toEqual([
+        ['misma', 'same'],
+        ['con-simbolos', 'same'],
+        ['ilegible', 'partial']
+      ])
+    })
+
+    it('una pagina llena se informa como recortada', async () => {
+      mockRepository.list.mockResolvedValue(
+        Array.from({ length: 50 }, (_, i) => client(`c-${i}`, '5493415550001'))
+      )
+
+      expect((await service.findClientsByPhone('1155550001')).truncated).toBe(true)
+    })
+
+    describe('una pagina llena no prueba que el telefono sea nuevo (2026-12-30)', () => {
+      const pagina = Array.from({ length: 50 }, (_, i) => client(`c-${i}`, '5493415550001'))
+
+      it('pregunta por el numero entero y encuentra la ficha que quedo afuera', async () => {
+        mockRepository.list.mockImplementation(({ q }: { q?: string }) =>
+          Promise.resolve(q === '550001' ? pagina : [client('oculta', '0111555550001')])
+        )
+        const { signal } = new AbortController()
+
+        const result = await service.findClientsByPhone('+54 9 11 5555-0001', signal)
+
+        expect(mockRepository.list).toHaveBeenLastCalledWith(
+          { q: '5491155550001', role: 'client', limit: 50, includeInactive: true },
+          signal
+        )
+        expect(result.candidates[0]).toMatchObject({ id: 'oculta', match: 'same' })
+        expect(result).toMatchObject({ truncated: true, sameUnresolved: false })
+      })
+
+      it('si el numero entero tambien llena la pagina, queda sin resolver', async () => {
+        mockRepository.list.mockResolvedValue(pagina)
+
+        expect(await service.findClientsByPhone('5550001')).toMatchObject({ sameUnresolved: true })
+        expect(await service.findClientsByPhone('550001')).toMatchObject({ sameUnresolved: true })
+      })
+
+      it('con la lista completa no pregunta dos veces', async () => {
+        mockRepository.list.mockResolvedValue(pagina.slice(1))
+
+        expect(await service.findClientsByPhone('1155550001')).toMatchObject({
+          sameUnresolved: false
+        })
+        expect(mockRepository.list).toHaveBeenCalledTimes(1)
+      })
+    })
+  })
+
   describe('deleteUser', () => {
     it('should call repository delete with correct id', async () => {
       mockRepository.delete.mockResolvedValue(undefined)

@@ -1,6 +1,7 @@
 import { BaseService } from './BaseService'
 import type { Appointment } from '../../domain/entities/Appointment'
 import type {
+  AgendaSlot,
   AppointmentRange,
   CreateBookingInput,
   IBookingRepository,
@@ -34,6 +35,18 @@ export class AppointmentService extends BaseService<Appointment> {
     return await this.execute(async () => {
       return await this.repository.searchByDateRange(fromDate, toDate, pageSize)
     }, 'getCalendarRange')
+  }
+
+  /** Free slots suggested by the store's grid; see `IBookingRepository.listFreeSlots`. */
+  async listFreeSlots(
+    serviceId: string,
+    date: string,
+    signal?: AbortSignal
+  ): Promise<AgendaSlot[]> {
+    return await this.execute(
+      () => this.repository.listFreeSlots(serviceId, date, signal),
+      'listFreeSlots'
+    )
   }
 
   /**

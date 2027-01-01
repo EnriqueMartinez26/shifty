@@ -162,3 +162,30 @@ describe('HttpBookingRepository.create', () => {
     })
   })
 })
+
+describe('HttpBookingRepository.listFreeSlots', () => {
+  it('pide el dia con la sesion del panel y devuelve solo lo libre, sin motivos', async () => {
+    const get = jest.fn().mockResolvedValue({
+      data: [
+        { staff_id: 'st-1', starts_at: '2026-10-01T13:00:00+00:00', status: 'available' },
+        {
+          staff_id: 'st-1',
+          starts_at: '2026-10-01T13:15:00+00:00',
+          status: 'blocked',
+          reason: 'Nota interna'
+        },
+        { staff_id: 'st-2', starts_at: '2026-10-01T13:00:00+00:00', status: 'booked' }
+      ]
+    })
+    const repository = new HttpBookingRepository({ get } as unknown as AxiosInstance)
+    const { signal } = new AbortController()
+
+    const slots = await repository.listFreeSlots('svc-1', '2026-10-01', signal)
+
+    expect(get).toHaveBeenCalledWith('/appointments/availability', {
+      params: { service_id: 'svc-1', date: '2026-10-01' },
+      signal
+    })
+    expect(slots).toEqual([{ staffId: 'st-1', startsAt: '2026-10-01T13:00:00+00:00' }])
+  })
+})

@@ -3,6 +3,7 @@ import React, { useEffect, useRef } from 'react'
 import { X } from 'lucide-react'
 
 import { formatArgentinaDateDisplay, formatArgentinaTime } from '@shared/utils/argentinaTime'
+import { clientPhoneDigits } from '@shared/utils/clientPhone'
 
 import { buttonStyles2000s, colors2000s } from '../../../../theme/colors'
 import { bookingStatusLabel } from '../../../lib/bookingStatusLabel'
@@ -20,6 +21,15 @@ const getFocusableElements = (root: HTMLElement): HTMLElement[] =>
       'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
     )
   ).filter((element) => element.getAttribute('aria-hidden') !== 'true')
+
+/** Con codigo de pais lleva `+`; sin el, se marca tal como esta guardado. */
+const telHref = (phone: string): string => {
+  const digits = clientPhoneDigits(phone)
+  return `tel:${digits.startsWith('54') && digits.length >= 12 ? '+' : ''}${digits}`
+}
+
+const isCoveredByAnotherModal = (dialog: HTMLElement | null): boolean =>
+  Array.from(document.querySelectorAll('[aria-modal="true"]')).some((modal) => modal !== dialog)
 
 export const AgendaAppointmentDetail: React.FC<AgendaAppointmentDetailProps> = ({
   event,
@@ -53,10 +63,7 @@ export const AgendaAppointmentDetail: React.FC<AgendaAppointmentDetailProps> = (
   // salvo que haya otro dialogo modal encima (la confirmacion, reprogramar):
   // el foco no puede quedar debajo de el.
   useEffect(() => {
-    const coveredByAnotherModal = Array.from(document.querySelectorAll('[aria-modal="true"]')).some(
-      (modal) => modal !== dialogRef.current
-    )
-    if (coveredByAnotherModal) return
+    if (isCoveredByAnotherModal(dialogRef.current)) return
     const active = document.activeElement
     const lost =
       !active ||
@@ -69,6 +76,8 @@ export const AgendaAppointmentDetail: React.FC<AgendaAppointmentDetailProps> = (
   })
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    // Con otro dialogo encima, el teclado es de ese.
+    if (isCoveredByAnotherModal(dialogRef.current)) return
     if (event.key === 'Escape') {
       event.preventDefault()
       onClose()
@@ -99,8 +108,10 @@ export const AgendaAppointmentDetail: React.FC<AgendaAppointmentDetailProps> = (
   const endsAt = toInstantIso(event.endsAt)
 
   return (
+    // m-0: la Agenda separa a sus hijos con `space-y-*` y ese margen, en un
+    // elemento fijo, deja una franja sin oscurecer al pie de la pantalla.
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/60 p-3 sm:p-6"
+      className="fixed inset-0 z-50 m-0 flex items-center justify-center bg-black/60 p-3 sm:p-6"
       onMouseDown={(mouseEvent) => {
         if (mouseEvent.target === mouseEvent.currentTarget) onClose()
       }}
@@ -112,10 +123,10 @@ export const AgendaAppointmentDetail: React.FC<AgendaAppointmentDetailProps> = (
         aria-labelledby="agenda-appointment-detail-title"
         tabIndex={-1}
         onKeyDown={handleKeyDown}
-        className="my-auto w-full max-w-xl rounded-[8px] border p-5 shadow-xl focus:outline-none sm:p-7"
+        className="flex max-h-full w-full max-w-xl flex-col rounded-[8px] border shadow-xl focus:outline-none"
         style={{ background: 'white', borderColor: colors2000s.border.default }}
       >
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-shrink-0 items-start justify-between gap-4 px-5 pt-5 pb-3 sm:px-7 sm:pt-7">
           <div className="min-w-0">
             <p
               className="text-sm font-black uppercase tracking-wide"
@@ -143,71 +154,98 @@ export const AgendaAppointmentDetail: React.FC<AgendaAppointmentDetailProps> = (
           </button>
         </div>
 
-        <dl className="mt-6 grid gap-4 text-base sm:grid-cols-2">
-          <div>
-            <dt className="font-bold" style={{ color: colors2000s.text.secondary }}>
-              Servicio
-            </dt>
-            <dd className="mt-1 break-words font-black" style={{ color: colors2000s.text.primary }}>
-              {event.subtitle}
-            </dd>
-          </div>
-          <div>
-            <dt className="font-bold" style={{ color: colors2000s.text.secondary }}>
-              Profesional
-            </dt>
-            <dd className="mt-1 break-words font-black" style={{ color: colors2000s.text.primary }}>
-              {event.staffName}
-            </dd>
-          </div>
-          <div>
-            <dt className="font-bold" style={{ color: colors2000s.text.secondary }}>
-              Fecha
-            </dt>
-            <dd className="mt-1 break-words font-black" style={{ color: colors2000s.text.primary }}>
-              {formatArgentinaDateDisplay(startsAt)}
-            </dd>
-          </div>
-          <div>
-            <dt className="font-bold" style={{ color: colors2000s.text.secondary }}>
-              Horario
-            </dt>
-            <dd className="mt-1 font-black" style={{ color: colors2000s.text.primary }}>
-              {formatArgentinaTime(startsAt)}–{formatArgentinaTime(endsAt)}
-            </dd>
-          </div>
-          <div>
-            <dt className="font-bold" style={{ color: colors2000s.text.secondary }}>
-              Estado
-            </dt>
-            <dd
-              aria-live="polite"
-              className="mt-1 break-words font-black"
-              style={{ color: colors2000s.text.primary }}
-            >
-              {bookingStatusLabel(event.status)}
-            </dd>
-          </div>
-          {event.addonsLabel && (
-            <div className="sm:col-span-2">
+        <div className="min-h-0 overflow-y-auto overscroll-contain px-5 pt-2 pb-5 sm:px-7 sm:pb-7">
+          <dl className="grid grid-cols-2 gap-4 text-base">
+            {event.clientPhone && (
+              <div className="col-span-2">
+                <dt className="font-bold" style={{ color: colors2000s.text.secondary }}>
+                  Teléfono
+                </dt>
+                <dd>
+                  <a
+                    href={telHref(event.clientPhone)}
+                    className="flex min-h-11 items-center break-all font-black underline"
+                    style={{ color: colors2000s.text.primary }}
+                  >
+                    {event.clientPhone}
+                  </a>
+                </dd>
+              </div>
+            )}
+            <div className="min-w-0">
               <dt className="font-bold" style={{ color: colors2000s.text.secondary }}>
-                Adicionales
+                Servicio
               </dt>
               <dd
                 className="mt-1 break-words font-black"
                 style={{ color: colors2000s.text.primary }}
               >
-                {event.addonsLabel}
+                {event.subtitle}
               </dd>
             </div>
-          )}
-        </dl>
+            <div className="min-w-0">
+              <dt className="font-bold" style={{ color: colors2000s.text.secondary }}>
+                Profesional
+              </dt>
+              <dd
+                className="mt-1 break-words font-black"
+                style={{ color: colors2000s.text.primary }}
+              >
+                {event.staffName}
+              </dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="font-bold" style={{ color: colors2000s.text.secondary }}>
+                Fecha
+              </dt>
+              <dd
+                className="mt-1 break-words font-black"
+                style={{ color: colors2000s.text.primary }}
+              >
+                {formatArgentinaDateDisplay(startsAt)}
+              </dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="font-bold" style={{ color: colors2000s.text.secondary }}>
+                Horario
+              </dt>
+              <dd className="mt-1 font-black" style={{ color: colors2000s.text.primary }}>
+                {formatArgentinaTime(startsAt)}–{formatArgentinaTime(endsAt)}
+              </dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="font-bold" style={{ color: colors2000s.text.secondary }}>
+                Estado
+              </dt>
+              <dd
+                aria-live="polite"
+                className="mt-1 break-words font-black"
+                style={{ color: colors2000s.text.primary }}
+              >
+                {bookingStatusLabel(event.status)}
+              </dd>
+            </div>
+            {event.addonsLabel && (
+              <div className="col-span-2">
+                <dt className="font-bold" style={{ color: colors2000s.text.secondary }}>
+                  Adicionales
+                </dt>
+                <dd
+                  className="mt-1 break-words font-black"
+                  style={{ color: colors2000s.text.primary }}
+                >
+                  {event.addonsLabel}
+                </dd>
+              </div>
+            )}
+          </dl>
 
-        <div
-          className="mt-6 flex flex-wrap items-center gap-3 border-t pt-5"
-          style={{ borderColor: colors2000s.border.light }}
-        >
-          {actions}
+          <div
+            className="mt-6 flex flex-wrap items-center gap-3 border-t pt-5 empty:hidden"
+            style={{ borderColor: colors2000s.border.light }}
+          >
+            {actions}
+          </div>
         </div>
       </div>
     </div>

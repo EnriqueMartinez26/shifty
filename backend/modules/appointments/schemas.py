@@ -54,6 +54,10 @@ class AppointmentCreate(BaseModel):
     client_name: Optional[str] = Field(default=None, min_length=1, max_length=100)
     client_phone: Optional[str] = Field(default=None, min_length=6, max_length=30)
     client_email: Optional[EmailStr] = Field(default=None, max_length=255)
+    # Ficha elegida en el panel; manda sobre ``client_phone``. Solo el admin.
+    client_id: Optional[str] = Field(
+        default=None, min_length=1, max_length=64, pattern=PUBLIC_ID_PATTERN
+    )
     allow_outside_schedule: bool = False
 
     @property
@@ -74,6 +78,7 @@ class AppointmentCreate(BaseModel):
         if (
             self.client_name is not None
             or self.client_email is not None
+            or self.client_id is not None
             or self.allow_outside_schedule
         ):
             raise ValueError("Falta el telefono del cliente.")
