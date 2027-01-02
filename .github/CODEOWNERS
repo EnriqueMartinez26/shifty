@@ -15,6 +15,15 @@
 /backend/core/                @mateoscns @EnriqueMartinez26
 /docker-compose*.yml          @mateoscns @EnriqueMartinez26
 /scripts/deploy.sh            @mateoscns @EnriqueMartinez26
+/scripts/lib/common.sh       @mateoscns @EnriqueMartinez26
+/scripts/release-assets.sh   @mateoscns @EnriqueMartinez26
+/scripts/backup*.sh          @mateoscns @EnriqueMartinez26
+/backend/scripts/backup_db.py @mateoscns @EnriqueMartinez26
+/backend/scripts/restore_backup.py @mateoscns @EnriqueMartinez26
+/backend/scripts/backup_restore_drill.py @mateoscns @EnriqueMartinez26
+/deploy/                     @mateoscns @EnriqueMartinez26
+/nginx/                      @mateoscns @EnriqueMartinez26
+/frontend/nginx.conf         @mateoscns @EnriqueMartinez26
 /.github/                     @mateoscns @EnriqueMartinez26
 /CLAUDE.md                    @mateoscns @EnriqueMartinez26
 

@@ -4,25 +4,29 @@ This guide explains how to set up the development environment for Shifty on Wind
 
 ## 📋 Prerequisites
 
-- **Python 3.14.7**
+- **Python 3.14.6** (repository local pin; Docker and CI use Python 3.14.7)
 - **Node.js 26.5.0**
 - **npm 11.17.0**
 - **uv 0.11.29**
 - **PostgreSQL 16+**
-- **Memurai** (Native Redis for Windows)
+- **Memurai** (Native Redis for Windows, for the host workflow)
+- **Docker with Compose** (for the container workflow)
 
 ## 🔧 Backend Setup
 
 1. **Environment Variables**:
-   Copy `.env.example` to the repository root `.env` and configure your database credentials.
+   Copy `.env.example` to the repository root `.env` and configure local-only credentials. Compose requires `SECRET_KEY`, `FIELD_ENCRYPTION_KEY`, `POSTGRES_PASSWORD`, `APP_DB_PASSWORD`, and `RABBITMQ_DEFAULT_PASS`. Do not commit the file.
    ```bash
    cp .env.example .env
    ```
 
 2. **Docker-first startup**:
-   Build and run the stack with Docker Compose. This is the primary path for local setup.
+   For a fresh local database, build the images, start the dependencies, apply migrations, and start the stack. Do not point this workflow at a shared or production database.
    ```bash
-   docker compose up --build
+   docker compose build
+   docker compose up -d --wait db redis_cache redis_state rabbitmq
+   docker compose run --rm --no-deps backend alembic upgrade head
+   docker compose up -d
    ```
 
 3. **uv-first local backend workflow**:
@@ -49,11 +53,11 @@ This guide explains how to set up the development environment for Shifty on Wind
    ```
    The application will be available at `http://localhost:3000`.
 
-   CI also keeps a temporary Node.js 24.18.0/npm 11.16.0 compatibility lane until Node.js 26 reaches LTS in October 2026.
+   CI currently tests a Node.js 24.18.0/npm 11.16.0 compatibility lane alongside Node.js 26.5.0/npm 11.17.0. Check `.github/workflows/quality.yml` for the current versions.
 
 ## 🛠️ Common Commands
 
-- **Run Tests**: `pytest` inside the `backend` folder.
+- **Run Tests**: `uv run --frozen --group dev pytest` inside the `backend` folder after `uv sync --frozen --group dev`.
 - **Check Linting**: `npm run lint:strict` inside the `frontend` folder.
 - **Build Frontend**: `npm run build`.
 
