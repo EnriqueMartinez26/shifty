@@ -204,6 +204,11 @@ def provider_for(channel: DepositChannel) -> str:
     return PAYMENT_PROVIDER_MERCADOPAGO
 
 
+def channel_for(provider: str | None) -> DepositChannel:
+    """Canal por el que se paga la sena de un cobro: inversa de ``provider_for``."""
+    return "whatsapp" if provider == PAYMENT_PROVIDER_MANUAL else "mercadopago"
+
+
 def deposit_mode_of(service: object) -> str:
     """Modo de sena del servicio (``none`` si no tiene)."""
     return str(getattr(service, "deposit_mode", "none") or "none")

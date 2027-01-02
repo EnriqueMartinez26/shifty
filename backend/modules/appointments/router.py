@@ -22,7 +22,9 @@ from core.idempotency import idempotency_guard, idempotency_release, idempotency
 from core.keyset import (
     CURSOR_MAX_LENGTH,
     InvalidCursorError,
+    decode_asc_cursor,
     decode_cursor,
+    encode_asc_cursor,
     encode_cursor,
 )
 from core.redis import get_availability_cache, get_redis
@@ -36,7 +38,12 @@ from core.roles import (
 from core.validation import PUBLIC_ID_PATTERN, GridDay, LocalDay
 from modules.appointments.availability import AvailabilityService
 from modules.appointments.model import Appointment, AppointmentStatus
-from modules.appointments.repository import AppointmentSearchRow, SearchCharge
+from modules.appointments.repository import (
+    AppointmentRepository,
+    AppointmentSearchRow,
+    SearchCharge,
+    SearchKey,
+)
 from modules.appointments.schemas import (
     RECENT_PORTAL_HOURS_DEFAULT,
     RECENT_PORTAL_HOURS_MAX,
@@ -64,6 +71,7 @@ from modules.auth.dependencies import (
     get_optional_current_user,
 )
 from modules.notifications.tasks import is_deliverable_email
+from modules.payments.deposit_channels import DepositChannel, channel_for
 
 # NOTA: use public_api as the stable runtime import path for public booking data access.
 from modules.public_api.repository import PublicRepository
@@ -94,6 +102,15 @@ ExtraServiceQuery = Annotated[
         ]
     ],
     Query(max_length=EXTRA_SERVICES_INPUT_MAX),
+]
+PendingDepositsQuery = Annotated[
+    bool,
+    Query(
+        description=(
+            "true: solo turnos con la seña pendiente, por vencimiento ascendente "
+            "(sin vencimiento, al final). No disponible para recepción (403)."
+        )
+    ),
 ]
 
 
@@ -171,8 +188,6 @@ async def list_appointments_by_date(
     db: AsyncSession = Depends(get_db),
 ) -> list[AppointmentListItem]:
     """Lista turnos por fecha para la agenda del día."""
-    from modules.appointments.repository import AppointmentRepository
-
     repo = AppointmentRepository(db)
     rows = await repo.get_by_date(date, user.store_id)
     # El telefono del cliente solo lo ve un administrador (dato personal).
@@ -672,6 +687,7 @@ async def search_appointments(
     ),
     # F3-08 (aditivo): `next_cursor` de la pagina anterior; reemplaza a `page`.
     after: Optional[str] = Query(default=None, max_length=CURSOR_MAX_LENGTH),
+    pending_deposits: PendingDepositsQuery = False,
     user: User = Depends(get_current_staff),
     db: AsyncSession = Depends(get_db),
 ) -> AppointmentSearchResponse:
@@ -679,8 +695,7 @@ async def search_appointments(
     Búsqueda avanzada de turnos con filtros dinámicos y paginación.
     Todos los parámetros son opcionales y combinables.
     """
-    from modules.appointments.repository import AppointmentRepository
-
+    _require_pending_deposits_access(user, pending_deposits)
     filters = AppointmentFilterParams(
         client_name=client_name,
         staff_id=staff_id,
@@ -690,6 +705,7 @@ async def search_appointments(
         to_date=to_date,
         page=page,
         page_size=page_size,
+        pending_deposits=pending_deposits,
     )
 
     repo = AppointmentRepository(db)
@@ -697,7 +713,7 @@ async def search_appointments(
         filters,
         user.store_id,
         include_total=include_total,
-        after=_search_key(after, page),
+        after=_search_key(after, filters),
     )
     # El telefono del cliente solo lo ve un administrador (dato personal).
     show_phone = has_any_role(user, STORE_MANAGERS)
@@ -712,23 +728,39 @@ async def search_appointments(
         page=filters.page,
         page_size=filters.page_size,
         results=results,
-        next_cursor=(
-            encode_cursor(rows[-1][0].starts_at, rows[-1][0].id) if has_more else None
-        ),
+        next_cursor=_next_cursor(rows[-1][0], filters) if has_more else None,
     )
 
 
-def _search_key(after: Optional[str], page: int) -> Optional[tuple[datetime, str]]:
-    """Clave ``(starts_at, id)`` del cursor ``after``; 422 si no es valido.
+def _require_pending_deposits_access(user: User, pending_deposits: bool) -> None:
+    """El modo de senas pendientes es de quien ve el cobro (#405): la recepcion
+    sabria quien debe la sena. Va antes de leer el cursor y de consultar."""
+    if pending_deposits and not _can_operate_charges(user):
+        raise PermissionDeniedException("ver señas pendientes")
+
+
+def _next_cursor(ultimo: Appointment, filters: AppointmentFilterParams) -> str:
+    """Cursor de la ultima fila de la pagina, en el orden del modo pedido."""
+    if filters.pending_deposits:
+        return encode_asc_cursor(ultimo.expires_at, ultimo.id)
+    return encode_cursor(ultimo.starts_at, ultimo.id)
+
+
+def _search_key(
+    after: Optional[str], filters: AppointmentFilterParams
+) -> Optional[SearchKey]:
+    """Clave del cursor ``after``; 422 si no es uno valido del modo pedido.
 
     ``after`` y ``page`` > 1 a la vez es ambiguo (dos formas de decir donde
     empieza la pagina) y tambien es 422.
     """
     if after is None:
         return None
-    if page != 1:
+    if filters.page != 1:
         raise ValidationException("after y page no se combinan")
     try:
+        if filters.pending_deposits:
+            return decode_asc_cursor(after)
         return decode_cursor(after)
     except InvalidCursorError:
         raise ValidationException("Cursor de paginacion invalido") from None
@@ -778,6 +810,9 @@ class _SearchChargeFields(TypedDict):
     remaining_amount: Decimal | None
     remainder_payment: AppointmentRemainderPayment | None
     addons_amount: Decimal | None
+    deposit_pending: bool | None
+    deposit_channel: DepositChannel | None
+    deposit_expires_at: datetime | None
 
 
 # La recepcion busca turnos pero no opera cobros: no ve importes (2026-10-08).
@@ -788,6 +823,9 @@ _SIN_COBRO = _SearchChargeFields(
     remaining_amount=None,
     remainder_payment=None,
     addons_amount=None,
+    deposit_pending=None,
+    deposit_channel=None,
+    deposit_expires_at=None,
 )
 
 
@@ -802,6 +840,7 @@ def _search_charge_fields(
             method=cobro.remainder_method,
             created_at=cobro.remainder_created_at,
         )
+    sena = cobro.is_pending_deposit_of(appointment)
     return _SearchChargeFields(
         price_amount=appointment.price_amount,
         payment_status=cobro.payment_status,
@@ -809,4 +848,7 @@ def _search_charge_fields(
         remaining_amount=cobro.remaining_amount,
         remainder_payment=resto,
         addons_amount=appointment.addons_amount,
+        deposit_pending=sena,
+        deposit_channel=channel_for(cobro.payment_provider) if sena else None,
+        deposit_expires_at=appointment.expires_at if sena else None,
     )
