@@ -655,6 +655,9 @@ async def update_staff_notes(
     La edita quien la lee: el admin de la tienda y el profesional asignado al
     turno (403 ``PERMISSION_DENIED`` si no). En cualquier respuesta de turnos,
     el resto del personal recibe ``notes_staff`` en ``null``.
+
+    La de un turno cancelado (tambien el original de una reprogramacion) es
+    historial de solo lectura: 409 ``CANCELLED_APPOINTMENT_NOTE_READ_ONLY``.
     """
     if user.role not in (UserRole.ADMIN, UserRole.STAFF):
         from core.exceptions import PermissionDeniedException

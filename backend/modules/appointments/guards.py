@@ -2,7 +2,8 @@
 
 Rol y duenio del turno (``require_can_manage_appointment``, D-20260929-03) y
 turno ya empezado (``reject_already_started``, D-20260929-05); quien lee y
-edita la nota interna (``internal_notes_for``, #408); abajo, la
+edita la nota interna (``internal_notes_for``, #408) y cuando ya no se edita
+(``reject_editing_cancelled_note``, #416); abajo, la
 guarda del cobro vivo, compartida por los caminos que sueltan un turno.
 
 El grafo permite ``pending_payment -> cancelled`` porque un reembolso legitimo
@@ -100,6 +101,22 @@ def require_can_edit_internal_notes(appointment: Appointment, actor: User) -> No
     """Edita la nota quien puede leerla (403 neutro): si no, la pisaria a ciegas."""
     if not _can_access_internal_notes(actor, appointment.staff_id):
         raise PermissionDeniedException("editar las notas internas de este turno")
+
+
+def reject_editing_cancelled_note(appointment: Appointment) -> None:
+    """La nota interna de un turno cancelado es historial de solo lectura: 409.
+
+    Decision de Mateo 2027-01-02 (#416). Reprogramar cancela el original: una
+    pestana vieja escribia ahi, con 200, una nota que el turno vigente nunca
+    mostraba. Solo ``cancelled``: en ``completed``, ``absent`` y ``expired`` se
+    sigue editando. Se llama con el turno ya lockeado y despues del permiso.
+    """
+    if appointment.status == AppointmentStatus.CANCELLED.value:
+        raise AppException(
+            message="El turno está cancelado: su nota interna ya no se puede editar",
+            http_status=HTTPStatus.CONFLICT,
+            error_code="CANCELLED_APPOINTMENT_NOTE_READ_ONLY",
+        )
 
 
 def reject_already_started(appointment: Appointment) -> None:
@@ -250,6 +267,7 @@ __all__ = [
     "reject_already_cancelled",
     "reject_already_started",
     "reject_confirm_with_pending_deposit",
+    "reject_editing_cancelled_note",
     "reject_reschedule_with_pending_deposit",
     "reject_inactive",
     "require_can_edit_internal_notes",

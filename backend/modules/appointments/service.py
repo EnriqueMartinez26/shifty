@@ -44,6 +44,7 @@ from modules.appointments.guards import (
     reject_already_cancelled,
     reject_already_started,
     reject_confirm_with_pending_deposit,
+    reject_editing_cancelled_note,
     reject_inactive,
     reject_reschedule_with_pending_deposit,
     reject_reschedule_with_remainder,
@@ -898,14 +899,18 @@ class AppointmentService:
     ) -> Appointment:
         """
         Actualiza las notas del profesional sobre el turno.
-        Solo el ADMIN o el profesional del turno (#408).
+        Solo el ADMIN o el profesional del turno (#408), y nunca sobre un
+        turno cancelado (409, #416). El lock del turno es el que toman las dos
+        reprogramaciones: la edicion queda entera antes o despues de mover.
         """
+        await self.uow.appointments.lock_by_public_id(public_id, actor.store_id)
         appointment = await self.uow.appointments.get_by_public_id(
             public_id, actor.store_id
         )
         if not appointment:
             raise AppointmentNotFoundException(public_id)
         require_can_edit_internal_notes(appointment, actor)
+        reject_editing_cancelled_note(appointment)
 
         # La auditoria registra el hecho (quien, cuando, largo), nunca el
         # texto: las notas pueden ser clinicas y audit_logs no se purga
