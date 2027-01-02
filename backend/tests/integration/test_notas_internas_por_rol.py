@@ -226,8 +226,9 @@ async def test_la_repeticion_idempotente_aplica_la_regla_a_quien_repite(
 ) -> None:
     """La clave es de la tienda: la respuesta guardada por un rol la pide otro.
 
-    Hoy un turno recien creado no tiene nota; se la pone en lo guardado para
-    fijar que la regla se aplica al leerlo y no depende de quien lo guardo.
+    Un alta nace sin nota (reprogramar la copia, #412); se la pone en lo
+    guardado para fijar que la regla se aplica al leerlo y no depende de
+    quien lo guardo.
     """
     roles = ["admin", "asignado", "recepcion"]
     if camino == "reprogramar":  # en las altas, 403 antes de leer lo guardado
