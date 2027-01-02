@@ -92,6 +92,25 @@ export interface AppointmentSearchItem {
   addons_amount?: string | number | null
   /** "Corte + Barba" con varios servicios; ausente en una respuesta vieja. */
   services_label?: string | null
+  /** Explicit server-side membership and metadata for pending deposits. */
+  deposit_pending?: boolean | null
+  deposit_channel?: 'mercadopago' | 'whatsapp' | null
+  deposit_expires_at?: string | null
+}
+
+interface AppointmentSearchPage {
+  results: AppointmentSearchItem[]
+  total: number
+  next_cursor: string | null
+}
+
+export interface AppointmentSearchFilters {
+  client_name?: string
+  staff_id?: string
+  service_id?: string
+  statuses?: string[]
+  from_date?: string
+  to_date?: string
 }
 
 interface RemainderPaymentSummary {
@@ -189,6 +208,22 @@ class PaymentsService {
       }
     )
     return data.results
+  }
+
+  async getPendingDepositsPage(
+    after?: string,
+    filters: AppointmentSearchFilters = {}
+  ): Promise<AppointmentSearchPage> {
+    const { data } = await apiClient.get<AppointmentSearchPage>('/appointments/search', {
+      params: {
+        pending_deposits: true,
+        page_size: 50,
+        include_total: !after,
+        ...filters,
+        ...(after ? { after } : {})
+      }
+    })
+    return data
   }
 
   async createPreference(appointmentId: string): Promise<PaymentPreference> {

@@ -23,12 +23,13 @@ import { QueryErrorNotice } from '../components/molecules/QueryErrorNotice'
 import { SummaryCards } from '../components/molecules/SummaryCards'
 import { ManualPaymentModal } from '../components/organisms/ManualPaymentModal'
 import { useAuth } from '../context/AuthContext'
-import { ROLES_ADMIN_SUPER, hasAnyRole } from '../context/roles'
+import { ROLES_ADMIN_SUPER, ROLES_ADMIN_SUPER_PRO, hasAnyRole } from '../context/roles'
 import { useConfirm } from '../hooks/useConfirm'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import {
   useCreatePaymentPreference,
   useManualConfirmPayment,
+  usePendingDepositAppointments,
   usePaymentsAppointments,
   useReconciliationSummary,
   useRecordRemainingPayment,
@@ -74,9 +75,35 @@ const suggestedAmountOf = (charge: AppointmentCharge): number | null => {
 const amountToSend = (charge: AppointmentCharge, amount: number): number | undefined =>
   charge.kind === 'pending' && amount === charge.amount ? undefined : amount
 
-const CollectionsPage: React.FC = () => {
+interface CollectionAppointmentRow {
+  appointment: AppointmentSearchItem
+  /** Present only when the source identifies a pending deposit. */
+  pendingDeposit?: { expiresAt: string | null }
+}
+
+interface CollectionsAppointmentsQuery {
+  /** Already-loaded pages in source order. */
+  pages: readonly (readonly CollectionAppointmentRow[])[] | undefined
+  error: Error | null
+  fetchStatus: 'fetching' | 'paused' | 'idle'
+  isFetching: boolean
+  isLoading: boolean
+  refetch: () => Promise<unknown>
+  hasNextPage?: boolean
+  isFetchingNextPage?: boolean
+  fetchNextPage?: () => Promise<unknown>
+}
+
+export const CollectionsView: React.FC<{
+  appointmentsQuery: CollectionsAppointmentsQuery
+  pendingAppointmentsQuery?: CollectionsAppointmentsQuery
+  canViewPendingDeposits?: boolean
+}> = ({ appointmentsQuery, pendingAppointmentsQuery, canViewPendingDeposits = false }) => {
+  const [showPendingDeposits, setShowPendingDeposits] = useState(false)
+  const activeQuery = showPendingDeposits
+    ? (pendingAppointmentsQuery ?? appointmentsQuery)
+    : appointmentsQuery
   useDocumentTitle('Cobros · Shifty')
-  const appointmentsQuery = usePaymentsAppointments()
   const { user } = useAuth()
   // La conciliacion es solo de admins (el backend le responde 403 al
   // profesional): sin ella no hay pagos pendientes que mostrarle (FF-21).
@@ -115,11 +142,7 @@ const CollectionsPage: React.FC = () => {
 
   const cardStyle = create2000sPanelStyle()
 
-  // Un completado o un ausente se sigue cobrando (regla 3): solo un turno
-  // soltado (cancelado o vencido) sale de la lista.
-  const appointments = (appointmentsQuery.error ? [] : (appointmentsQuery.data ?? []))
-    .filter((appointment) => isCollectibleStatus(appointment.status))
-    .slice(0, 20)
+  const appointments = activeQuery.error ? [] : (activeQuery.pages?.flat() ?? [])
 
   const summary = summaryQuery.data
   const summaryStatus =
@@ -131,14 +154,12 @@ const CollectionsPage: React.FC = () => {
           ? null
           : 'No disponible'
   const appointmentsPaused =
-    !appointmentsQuery.data &&
-    !appointmentsQuery.error &&
-    appointmentsQuery.fetchStatus === 'paused'
+    !activeQuery.pages && !activeQuery.error && activeQuery.fetchStatus === 'paused'
   const appointmentCount = appointmentsPaused
     ? 'Sin conexión'
-    : appointmentsQuery.error
+    : activeQuery.error
       ? 'No disponible'
-      : appointmentsQuery.isLoading
+      : activeQuery.isLoading
         ? 'Cargando…'
         : appointments.length
   const cards = [
@@ -158,7 +179,7 @@ const CollectionsPage: React.FC = () => {
   ]
 
   const retryCollections = () => {
-    void appointmentsQuery.refetch()
+    void activeQuery.refetch()
     if (summaryEnabled) void summaryQuery.refetch()
   }
 
@@ -252,20 +273,24 @@ const CollectionsPage: React.FC = () => {
       <PageHeader
         title="Cobros"
         description="Turnos operables para generar links y confirmar pagos manuales sin mezclarlo con configuración."
-        isLoading={appointmentsQuery.isLoading}
+        isLoading={activeQuery.isLoading}
         loadingText="Cargando cobros..."
       />
 
       <QueryErrorNotice
-        error={appointmentsQuery.error}
-        message="No se pudieron cargar los turnos para cobrar."
+        error={activeQuery.error}
+        message={
+          showPendingDeposits
+            ? 'No se pudieron cargar las señas pendientes.'
+            : 'No se pudieron cargar los turnos para cobrar.'
+        }
       />
       <QueryErrorNotice error={summaryError} message="No se pudo cargar el resumen financiero." />
-      {(appointmentsQuery.error || summaryError || appointmentsPaused) && (
+      {(activeQuery.error || summaryError || appointmentsPaused) && (
         <button
           type="button"
           onClick={retryCollections}
-          disabled={appointmentsQuery.isFetching || (summaryEnabled && summaryQuery.isFetching)}
+          disabled={activeQuery.isFetching || (summaryEnabled && summaryQuery.isFetching)}
           className="min-h-11 rounded-xl px-4 py-3 text-sm font-black uppercase tracking-wide transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-900 disabled:cursor-not-allowed disabled:opacity-60"
           style={buttonStyles2000s.selected}
         >
@@ -292,6 +317,29 @@ const CollectionsPage: React.FC = () => {
 
       <SummaryCards cards={cards} columns={isAdmin ? 3 : 1} />
 
+      {canViewPendingDeposits && (
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Tipo de cobros">
+          <button
+            type="button"
+            aria-pressed={!showPendingDeposits}
+            onClick={() => setShowPendingDeposits(false)}
+            className="rounded-xl px-4 py-2 text-sm font-bold"
+            style={!showPendingDeposits ? buttonStyles2000s.selected : buttonStyles2000s.default}
+          >
+            Cobros
+          </button>
+          <button
+            type="button"
+            aria-pressed={showPendingDeposits}
+            onClick={() => setShowPendingDeposits(true)}
+            className="rounded-xl px-4 py-2 text-sm font-bold"
+            style={showPendingDeposits ? buttonStyles2000s.selected : buttonStyles2000s.default}
+          >
+            Señas pendientes
+          </button>
+        </div>
+      )}
+
       <div className="p-6 rounded-3xl space-y-4" style={cardStyle}>
         <div className="flex items-center gap-3">
           <CreditCard className="w-5 h-5" style={{ color: colors2000s.orange.accent }} />
@@ -299,7 +347,7 @@ const CollectionsPage: React.FC = () => {
             className="text-lg font-black uppercase tracking-tight"
             style={{ color: colors2000s.text.primary }}
           >
-            Turnos listos para cobrar
+            {showPendingDeposits ? 'Señas pendientes' : 'Turnos listos para cobrar'}
           </h3>
         </div>
 
@@ -317,7 +365,7 @@ const CollectionsPage: React.FC = () => {
               Sin conexión. Los turnos se consultarán cuando vuelva internet.
             </div>
           )}
-          {appointments.map((appointment) => (
+          {appointments.map(({ appointment, pendingDeposit }) => (
             <CollectionAppointmentCard
               key={appointment.public_id}
               clientName={appointment.client_name}
@@ -326,6 +374,7 @@ const CollectionsPage: React.FC = () => {
               startsAt={appointment.starts_at}
               status={appointment.status}
               charge={chargeOf(appointment)}
+              pendingDeposit={pendingDeposit}
               addonsAmount={Number(appointment.addons_amount ?? 0)}
               priceAmount={
                 appointment.price_amount === null || appointment.price_amount === undefined
@@ -354,8 +403,19 @@ const CollectionsPage: React.FC = () => {
               }
             />
           ))}
+          {showPendingDeposits && activeQuery.hasNextPage && (
+            <button
+              type="button"
+              onClick={() => void activeQuery.fetchNextPage?.()}
+              disabled={activeQuery.isFetchingNextPage}
+              className="min-h-11 rounded-xl px-4 py-3 text-sm font-black uppercase tracking-wide disabled:opacity-60"
+              style={buttonStyles2000s.selected}
+            >
+              {activeQuery.isFetchingNextPage ? 'Cargando señas…' : 'Cargar más señas'}
+            </button>
+          )}
 
-          {appointmentsQuery.isLoading && (
+          {activeQuery.isLoading && (
             <div
               role="status"
               className="rounded-2xl p-6 bg-white text-sm font-bold"
@@ -366,8 +426,8 @@ const CollectionsPage: React.FC = () => {
           )}
 
           {!appointments.length &&
-            !appointmentsQuery.isLoading &&
-            !appointmentsQuery.error &&
+            !activeQuery.isLoading &&
+            !activeQuery.error &&
             !appointmentsPaused && (
               <div
                 className="rounded-2xl p-6 bg-white text-sm font-bold"
@@ -415,6 +475,56 @@ const CollectionsPage: React.FC = () => {
 
       {confirmDialog}
     </div>
+  )
+}
+
+const CollectionsPage: React.FC = () => {
+  const { data, error, fetchStatus, isFetching, isLoading, refetch } = usePaymentsAppointments()
+  const { user } = useAuth()
+  const canViewPendingDeposits = hasAnyRole(
+    user?.role,
+    ROLES_ADMIN_SUPER_PRO,
+    user?.is_global_admin
+  )
+  const pendingQuery = usePendingDepositAppointments(canViewPendingDeposits)
+  // Keep the legacy appointment feed separate from the ordered pending-deposit pages.
+  // Completed and absent appointments are still collectible; released ones are not.
+  const rows = data
+    ?.filter((appointment) => isCollectibleStatus(appointment.status))
+    .slice(0, 20)
+    .map((appointment) => ({ appointment }))
+  const pages = rows ? [rows] : undefined
+  const pendingPages = pendingQuery.data?.pages.map((page) =>
+    page.results.flatMap((appointment) =>
+      appointment.deposit_pending === true
+        ? [
+            {
+              appointment,
+              pendingDeposit: {
+                expiresAt: appointment.deposit_expires_at ?? null,
+                channel: appointment.deposit_channel ?? null
+              }
+            }
+          ]
+        : []
+    )
+  )
+  return (
+    <CollectionsView
+      appointmentsQuery={{ pages, error, fetchStatus, isFetching, isLoading, refetch }}
+      pendingAppointmentsQuery={{
+        pages: pendingPages,
+        error: pendingQuery.error,
+        fetchStatus: pendingQuery.fetchStatus,
+        isFetching: pendingQuery.isFetching,
+        isLoading: pendingQuery.isLoading,
+        refetch: pendingQuery.refetch,
+        hasNextPage: pendingQuery.hasNextPage,
+        isFetchingNextPage: pendingQuery.isFetchingNextPage,
+        fetchNextPage: pendingQuery.fetchNextPage
+      }}
+      canViewPendingDeposits={canViewPendingDeposits}
+    />
   )
 }
 

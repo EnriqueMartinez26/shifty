@@ -148,4 +148,39 @@ describe('PaymentsService', () => {
       params: { limit: sent }
     })
   })
+  it('getPendingDepositsPage requests the authorized cursor mode', async () => {
+    const page = { results: [], total: 0, next_cursor: null }
+    mockGet.mockResolvedValue({ data: page })
+
+    await expect(paymentsService.getPendingDepositsPage('opaque-1')).resolves.toEqual(page)
+    expect(mockGet).toHaveBeenCalledWith('/appointments/search', {
+      params: { pending_deposits: true, page_size: 50, include_total: false, after: 'opaque-1' }
+    })
+  })
+
+  it('getPendingDepositsPage carries search filters without changing cursor mode', async () => {
+    await paymentsService.getPendingDepositsPage('opaque-next', {
+      client_name: 'Ana',
+      staff_id: 'staff-1',
+      service_id: 'service-1',
+      statuses: ['pending_payment'],
+      from_date: '2027-01-01',
+      to_date: '2027-01-31'
+    })
+
+    expect(mockGet).toHaveBeenCalledWith('/appointments/search', {
+      params: {
+        pending_deposits: true,
+        page_size: 50,
+        include_total: false,
+        client_name: 'Ana',
+        staff_id: 'staff-1',
+        service_id: 'service-1',
+        statuses: ['pending_payment'],
+        from_date: '2027-01-01',
+        to_date: '2027-01-31',
+        after: 'opaque-next'
+      }
+    })
+  })
 })
