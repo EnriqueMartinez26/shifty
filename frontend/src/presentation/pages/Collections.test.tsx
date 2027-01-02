@@ -16,6 +16,9 @@ let mockAppointments: unknown[] | undefined = []
 let mockAppointmentsLoading = false
 let mockAppointmentsFetchStatus: 'idle' | 'fetching' | 'paused' = 'idle'
 let mockAppointmentsError: Error | null = null
+let mockPendingAppointments: unknown[][] = []
+let mockPendingAppointmentsLoading = false
+let mockPendingAppointmentsError: Error | null = null
 let mockFlags: { payments: boolean } | undefined = { payments: true }
 let mockWriteAccess = { readOnly: false, reason: 'Tienda suspendida' }
 let mockSummaryData: { pending_payments: number; total_pending_amount: string } | undefined = {
@@ -53,11 +56,11 @@ jest.mock('../hooks/usePayments', () => ({
     refetch: mockRefetchAppointments
   }),
   usePendingDepositAppointments: () => ({
-    data: { pages: [] },
-    error: null,
+    data: { pages: mockPendingAppointments },
+    error: mockPendingAppointmentsError,
     fetchStatus: 'idle',
     isFetching: false,
-    isLoading: false,
+    isLoading: mockPendingAppointmentsLoading,
     refetch: jest.fn(),
     hasNextPage: false,
     isFetchingNextPage: false,
@@ -76,6 +79,9 @@ beforeEach(() => {
   mockAppointmentsLoading = false
   mockAppointmentsFetchStatus = 'idle'
   mockAppointmentsError = null
+  mockPendingAppointments = []
+  mockPendingAppointmentsLoading = false
+  mockPendingAppointmentsError = null
   mockRefetchAppointments.mockReset()
   mockSummaryData = { pending_payments: 4, total_pending_amount: '1500' }
   mockSummaryLoading = false
@@ -198,6 +204,52 @@ describe('CollectionsPage: estados de carga y consulta', () => {
 
     expect(mockRefetchAppointments).toHaveBeenCalledTimes(1)
     expect(mockRefetchSummary).toHaveBeenCalledTimes(1)
+  })
+
+  it('muestra la carga de señas pendientes sin marcar la lista como vacía', () => {
+    mockAppointmentsLoading = false
+    mockAppointmentsError = null
+    mockPendingAppointmentsLoading = true
+    render(<CollectionsPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Señas pendientes' }))
+
+    expect(screen.getByRole('status')).toHaveTextContent('Buscando turnos para cobrar')
+    expect(screen.queryByText('No hay turnos para cobrar ahora.')).not.toBeInTheDocument()
+  })
+
+  it('muestra el error de señas pendientes sin marcar la lista como vacía', () => {
+    mockAppointmentsLoading = false
+    mockAppointmentsError = null
+    mockPendingAppointmentsError = new Error('network')
+    render(<CollectionsPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Señas pendientes' }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'No se pudieron cargar las señas pendientes'
+    )
+    expect(screen.queryByText('No hay turnos para cobrar ahora.')).not.toBeInTheDocument()
+  })
+
+  it('muestra la lista vacía de señas aunque falle la consulta ordinaria inactiva', () => {
+    mockAppointmentsError = new Error('ordinary query failed')
+    mockPendingAppointments = []
+    render(<CollectionsPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Señas pendientes' }))
+
+    expect(screen.getByText('No hay turnos para cobrar ahora.')).toBeInTheDocument()
+  })
+
+  it('mantiene los estados ordinarios ligados a la consulta de cobros', () => {
+    mockAppointmentsLoading = true
+    mockPendingAppointmentsError = new Error('inactive pending query failed')
+    render(<CollectionsPage />)
+
+    expect(screen.getByRole('status')).toHaveTextContent('Buscando turnos para cobrar')
+    expect(screen.queryByText('No hay turnos para cobrar ahora.')).not.toBeInTheDocument()
+    expect(screen.queryByText('No se pudieron cargar las señas pendientes')).not.toBeInTheDocument()
   })
 
   it('no muestra importes en cero cuando falla el resumen financiero', () => {

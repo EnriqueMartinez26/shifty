@@ -415,7 +415,7 @@ export const CollectionsView: React.FC<{
             </button>
           )}
 
-          {appointmentsQuery.isLoading && (
+          {activeQuery.isLoading && (
             <div
               role="status"
               className="rounded-2xl p-6 bg-white text-sm font-bold"
@@ -426,8 +426,8 @@ export const CollectionsView: React.FC<{
           )}
 
           {!appointments.length &&
-            !appointmentsQuery.isLoading &&
-            !appointmentsQuery.error &&
+            !activeQuery.isLoading &&
+            !activeQuery.error &&
             !appointmentsPaused && (
               <div
                 className="rounded-2xl p-6 bg-white text-sm font-bold"
