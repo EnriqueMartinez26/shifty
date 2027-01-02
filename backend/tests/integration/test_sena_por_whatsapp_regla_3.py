@@ -140,6 +140,8 @@ async def test_el_cliente_reprograma_y_la_sena_se_muda_con_el_plazo_nuevo(
     original = await _cobro(test_session, turno)
     assert original is not None
     monto, regla = original.amount, original.deposit_rule
+    (await _turno(test_session, turno)).notes_staff = "Nota interna"
+    await test_session.commit()
     llamadas = _mp_prohibido(monkeypatch)
     nuevo_inicio = t.dia.replace(hour=15, minute=0, second=0, microsecond=0)
 
@@ -168,6 +170,9 @@ async def test_el_cliente_reprograma_y_la_sena_se_muda_con_el_plazo_nuevo(
     assert turno_nuevo.status == AppointmentStatus.PENDING_PAYMENT.value
     assert turno_nuevo.expires_at is not None
     assert ensure_utc_aware(turno_nuevo.expires_at) == plazo
+    # La nota del personal viaja tambien con la sena pendiente (#412).
+    assert turno_nuevo.notes_staff == "Nota interna"
+    assert "Nota interna" not in res.text
     cobro_nuevo = await _cobro(test_session, nuevo)
     assert cobro_nuevo is not None
     assert (cobro_nuevo.provider, cobro_nuevo.status) == ("manual", "pending")
