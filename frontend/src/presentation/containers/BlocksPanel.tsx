@@ -290,7 +290,6 @@ export const BlocksPanel: React.FC<BlocksPanelProps> = (props) => {
       {editor.pending && (
         <BlockPreviewModal
           preview={editor.pending.preview}
-          reason={editor.pending.request.reason}
           busy={editor.busy}
           canCancel={props.canCancelAffected}
           onCancel={editor.dismiss}

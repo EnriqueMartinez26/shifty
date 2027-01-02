@@ -371,7 +371,7 @@ async def test_cancela_del_portal_y_del_panel_y_saltea_lo_que_no_puede(
     mails = await _eventos(test_session, MAIL_DE_CANCELACION)
     assert [m["public_id"] for m in mails] == [del_portal]
     assert mails[0]["client_email"] == "cliente-portal@example.com"
-    assert mails[0]["block_reason"] == "Reservas falsas"
+    assert mails[0]["client_reason"] == "Reservas falsas"
     # Una sola invalidacion, con los dos horarios.
     assert len(invalidaciones) == 1, invalidaciones
     tienda, *instantes = invalidaciones[0]
@@ -403,7 +403,7 @@ async def test_cancelar_en_bloque_vence_el_cobro_vivo(
     assert t.llamadas_mp[llamadas_antes:] == []
     mails = await _eventos(test_session, MAIL_DE_CANCELACION)
     assert [m["public_id"] for m in mails] == [turno]
-    assert "block_reason" not in mails[0] or not mails[0]["block_reason"]
+    assert not mails[0]["client_reason"]
 
 
 @pytest.mark.asyncio

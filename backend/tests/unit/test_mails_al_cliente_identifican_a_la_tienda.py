@@ -33,7 +33,7 @@ DETALLES: dict[str, Any] = {
     "store_phone": "5491100000000",
     "booking_url": "https://app.example/b/sol",
     "rebook_url": "https://app.example/b/sol?service=s1",
-    "block_reason": "",
+    "client_reason": "",
     "offer_minutes": 10,
     "stage": "24h",
 }

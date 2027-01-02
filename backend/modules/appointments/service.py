@@ -645,10 +645,11 @@ class AppointmentService:
         """Aviso "turno cancelado por la tienda" al cliente, por el outbox.
 
         Reusa el evento y la plantilla de la cancelacion por bloqueo
-        (``appointment.cancelled_by_block`` -> mail ``cancellation``, con
-        ``block_reason`` como "Motivo"): el lote del outbox lo despacha
-        despues de su commit (ningun mail dentro de una transaccion). Sin
-        email entregable no hay aviso.
+        (``appointment.cancelled_by_block`` -> mail ``cancellation``): el lote
+        del outbox lo despacha despues de su commit (ningun mail dentro de una
+        transaccion). Sin email entregable no hay aviso. ``client_reason`` es
+        el "Motivo" que ve el cliente: aca ``reason`` se escribe para el; el
+        de un bloqueo es interno y no se publica (#407).
         """
         if not is_deliverable_email(appointment.client_email):
             return
@@ -656,7 +657,7 @@ class AppointmentService:
             appointment, appointment.service, appointment.staff, store
         )
         details["client_email"] = appointment.client_email
-        details["block_reason"] = reason or ""
+        details["client_reason"] = reason or ""
         self.uow.outbox.publish(
             store_id=appointment.store_id,
             event_type=EVENT_CANCELLED_BY_BLOCK,

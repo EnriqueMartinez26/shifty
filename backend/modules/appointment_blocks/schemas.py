@@ -69,10 +69,10 @@ class AppointmentBlockBase(BaseModel):
 
     @model_validator(mode="after")
     def reject_control_chars_in_reason(self) -> "AppointmentBlockBase":
-        # El motivo lo tipea un admin, pero se PUBLICA: sale como motivo del
-        # slot en la disponibilidad, en el listado del panel y en el cuerpo
-        # del mail de cancelacion en bloque (regla 19: "texto que se publica",
-        # sin importar quien lo tipeo). Se valida al escribir, igual que la
+        # El motivo lo tipea un admin, pero lo lee todo el personal: sale como
+        # motivo del slot en la disponibilidad del panel y en el listado de
+        # bloqueos (regla 19: "texto que se publica", sin importar quien lo
+        # tipeo). Al cliente no le llega (#407). Se valida al escribir, igual que la
         # tienda y el personal: una fila legada con un invisible se sigue
         # leyendo.
         self.reason = reject_payload_control_chars(self.reason) or ""

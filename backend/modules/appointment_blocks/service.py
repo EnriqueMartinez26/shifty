@@ -380,13 +380,13 @@ class AppointmentBlockService:
         )
         # El aviso al cliente sale por el outbox (fuera del request y con
         # reintento), nunca inline: un bloqueo de vacaciones puede cancelar
-        # decenas de turnos.
+        # decenas de turnos. Sin el motivo del bloqueo (#407): es un dato interno
+        # de la tienda; queda en el bloqueo y en la auditoria de arriba.
         if is_deliverable_email(appointment.client_email):
             details = build_client_details(
                 appointment, appointment.service, appointment.staff, store
             )
             details["client_email"] = appointment.client_email
-            details["block_reason"] = block_reason
             self.uow.outbox.publish(
                 store_id=self.actor.store_id,
                 event_type=EVENT_CANCELLED_BY_BLOCK,
