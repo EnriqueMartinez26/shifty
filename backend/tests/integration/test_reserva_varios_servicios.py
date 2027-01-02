@@ -586,6 +586,42 @@ async def test_la_misma_reserva_dos_veces_es_un_solo_turno(
     assert len(await _turnos(test_session)) == 1
 
 
+@pytest.mark.asyncio
+async def test_repetir_una_reserva_con_todo_devuelve_los_mismos_importes(
+    client: AsyncClient, test_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """La repeticion se arma desde la base (#415): extras, adicionales, promo y
+    sena por WhatsApp tienen que dar la respuesta original, campo por campo."""
+    monkeypatch.setattr(tasks, "_send_email", Buzon())
+    t = await _tienda(client, "varios-repite")
+    promo = await client.post(
+        "/promotions/",
+        headers=auth_headers(t.token),
+        json={
+            "title": "Promo",
+            "code": "VERANO10",
+            "promotion_type": "percent",
+            "value": 10,
+        },
+    )
+    assert promo.status_code == 201, promo.text
+    pedido: dict[str, Any] = {
+        "addons": [{"addon_id": t.aceite, "quantity": 2}],
+        "promotion_code": "VERANO10",
+        "notes": "Comentario sintetico",
+    }
+
+    primera = await _reservar(client, t, [t.barba], **pedido)
+    segunda = await _reservar(client, t, [t.barba], **pedido)
+
+    assert primera.status_code == 201, primera.text
+    assert primera.json()["deposit_channel"] == "whatsapp"
+    assert primera.json()["discount_amount"] == 1600.0
+    assert (segunda.status_code, segunda.json()) == (201, primera.json())
+    assert len(await _turnos(test_session)) == 1
+    await _cobro(test_session, primera.json()["public_id"])
+
+
 # ---------------------------------------------------------------------------
 # Disponibilidad y profesionales
 # ---------------------------------------------------------------------------

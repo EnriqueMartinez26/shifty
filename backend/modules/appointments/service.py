@@ -28,6 +28,7 @@ from core.panel_phone import panel_phone_key
 from core.roles import STORE_MANAGERS, require_roles
 from core.utils import ensure_utc_aware, now_utc
 from core.uow import AbstractUnitOfWork
+from core.idempotency import OperationReference
 from core.exceptions import (
     AppException,
     AppointmentConflictException,
@@ -55,6 +56,7 @@ from modules.appointments.model import Appointment, AppointmentStatus
 from modules.audit.model import AuditAction
 from modules.auth.service import normalize_email
 from modules.appointment_blocks.service import EVENT_CANCELLED_BY_BLOCK
+from modules.appointments.replay import require_same_operation
 from modules.appointments.repository import RecentPortalRow
 from modules.appointments.schemas import RECENT_PORTAL_LIMIT
 from modules.notifications.tasks import (
@@ -1006,6 +1008,40 @@ class AppointmentService:
         )
         return new_appointment, service, staff
 
+    async def replayed(
+        self,
+        reference: OperationReference,
+        *,
+        actor: User,
+        request: str,
+        idempotency_key: str,
+        starts_at: datetime,
+        own_booking: bool = False,
+    ) -> Appointment:
+        """El turno de una operacion ya hecha, releido para repetir su respuesta.
+
+        No escribe nada. Exige el permiso de HOY sobre el turno (#415): antes
+        la respuesta guardada salia sin volver a mirarlo. ``own_booking``: el
+        auto-turno tambien lo repite quien figura como cliente, aunque sea en
+        la agenda de otro profesional.
+        """
+        appointment = await self.uow.appointments.get_by_public_id(
+            reference.public_id, actor.store_id
+        )
+        if not appointment:
+            raise AppointmentNotFoundException(reference.public_id)
+        if not (own_booking and appointment.client_id == actor.id):
+            require_can_manage_appointment(appointment, actor, "repetir esta operacion")
+        require_same_operation(
+            reference,
+            appointment,
+            subject_id=actor.id,
+            request=request,
+            idempotency_key=idempotency_key,
+            starts_at=starts_at,
+        )
+        return appointment
+
     async def _lock_reschedulable(
         self, public_id: str, actor: User
     ) -> tuple[Appointment, Payment | None]:
@@ -1446,6 +1482,9 @@ def _rescheduled_copy(
         client_email=original.client_email,
         client_phone=original.client_phone,
         notes=original.notes,
+        # La nota interna tambien, aunque quien mueve no la pueda leer (#412):
+        # se copia de la fila y la respuesta la filtra ``internal_notes_for``.
+        notes_staff=original.notes_staff,
         intake_answers=original.intake_answers or {},
         idempotency_key=idempotency_key,
         # Lo movio la tienda: el turno nuevo es del panel aunque el original

@@ -42,7 +42,14 @@ from core.exceptions import (
     StoreNotFoundException,
     ValidationException,
 )
-from core.idempotency import idempotency_guard, idempotency_release, idempotency_save
+from core.idempotency import (
+    OperationReference,
+    idempotency_guard,
+    idempotency_release,
+    idempotency_save,
+    read_reference,
+    request_fingerprint,
+)
 from core.rate_limit import client_ip_from_request, enforce_rate_limit
 from core.redis import get_availability_cache, get_redis
 from core.validation import PUBLIC_ID_PATTERN
@@ -320,6 +327,35 @@ def _booking_cache_key(data: PublicBookingCreate, idempotency_key: str) -> str:
 def _reschedule_cache_key(public_id: str, data: ClientRescheduleRequest) -> str:
     """Clave de la reprogramacion: el turno y el telefono que lo reclama."""
     return _namespaced_cache_key(public_id, data.phone, data.idempotency_key)
+
+
+def _booking_fingerprint(data: PublicBookingCreate) -> str:
+    """El pedido entero, sin la clave ni la trampa para bots: el tiempo de
+    llenado cambia en cada reintento."""
+    return request_fingerprint(
+        "public-booking",
+        data.model_dump(
+            mode="json", exclude={"idempotency_key", "website", "form_elapsed_ms"}
+        ),
+    )
+
+
+def _reschedule_fingerprint(public_id: str, data: ClientRescheduleRequest) -> str:
+    return request_fingerprint(
+        "public-reschedule",
+        {
+            "appointment": public_id,
+            **data.model_dump(mode="json", exclude={"idempotency_key"}),
+        },
+    )
+
+
+async def _save_reference(
+    cache_key: str, response: PublicBookingResponse, request: str, redis: Redis
+) -> None:
+    """Deja la operacion repetible sin guardar datos del cliente (#415)."""
+    reference = OperationReference(public_id=response.public_id, request=request)
+    await idempotency_save(cache_key, reference.to_cache(), redis)
 
 
 @router.get("/stores/{slug}", response_model=PublicStoreResponse)
@@ -899,6 +935,7 @@ async def create_public_booking(
     )
     idempotency_key = data.idempotency_key or _public_booking_idempotency_key(data)
     cache_key = _booking_cache_key(data, idempotency_key)
+    fingerprint = _booking_fingerprint(data)
     async with tenant_bypass(db):
         # La guarda va FUERA del try (AUD2-B1-07, patron de
         # ``appointments/router.py``): si levanta
@@ -908,7 +945,13 @@ async def create_public_booking(
         # la clave que ESTA peticion adquirio.
         cached = await idempotency_guard(cache_key, redis)
         if cached:
-            return PublicBookingResponse.model_validate(cached)
+            return await PublicBookingService(db, availability_cache).replay_booking(
+                await read_reference(cache_key, cached, redis),
+                data,
+                idempotency_key,
+                request=fingerprint,
+                client_token=client_token,
+            )
         try:
             response = await PublicBookingService(db, availability_cache).book(
                 data,
@@ -920,7 +963,7 @@ async def create_public_booking(
         except Exception:
             await idempotency_release(cache_key, redis)
             raise
-        await idempotency_save(cache_key, response.model_dump(mode="json"), redis)
+        await _save_reference(cache_key, response, fingerprint, redis)
         return response
 
 
@@ -1136,12 +1179,18 @@ async def client_reschedule_appointment(
         subject=f"{public_id}:{data.phone}",
     )
     cache_key = _reschedule_cache_key(public_id, data)
+    fingerprint = _reschedule_fingerprint(public_id, data)
     async with tenant_bypass(db):
         # La guarda va FUERA del try: ver ``create_public_booking``
         # (AUD2-B1-07). Solo se libera la clave que ESTA peticion adquirio.
         cached = await idempotency_guard(cache_key, redis)
         if cached:
-            return PublicBookingResponse.model_validate(cached)
+            return await PublicBookingService(db, availability_cache).replay_reschedule(
+                await read_reference(cache_key, cached, redis),
+                data,
+                request=fingerprint,
+                client_token=client_token,
+            )
         try:
             response = await PublicBookingService(
                 db, availability_cache
@@ -1149,5 +1198,5 @@ async def client_reschedule_appointment(
         except Exception:
             await idempotency_release(cache_key, redis)
             raise
-        await idempotency_save(cache_key, response.model_dump(mode="json"), redis)
+        await _save_reference(cache_key, response, fingerprint, redis)
         return response

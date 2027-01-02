@@ -126,6 +126,7 @@ Integrators should match against `error_code` strings to customize user experien
 | `APPOINTMENT_CONFLICT` | 409 Conflict | The selected slot is already booked. Check `detail.suggestion` for alternatives. |
 | `SCHEDULE_BLOCKED` | 409 Conflict | The professional or store agenda is blocked for the requested time frame. |
 | `IDEMPOTENCY_IN_PROGRESS` | 409 Conflict | A request with the same idempotency key is currently executing. |
+| `IDEMPOTENCY_KEY_REUSED` | 409 Conflict | The idempotency key already identifies a different request or belongs to another user. Use a new key. |
 | `DUPLICATE_ACCOUNT` | 409 Conflict | An account with the same email or phone number already exists. |
 | `INVALID_STATUS_TRANSITION` | 422 Unprocessable Entity | Transitioning the booking state is illegal (e.g., trying to cancel an already completed booking). |
 | `VALIDATION_ERROR` | 422 Unprocessable Entity | The payload format is incorrect or business constraints were violated. |
@@ -145,9 +146,9 @@ To prevent accidental double charges or double bookings during network failures,
 ### 5.1. Client Mutation Idempotency (Payload level)
 For state-modifying requests (e.g., booking slots, rescheduling), clients must supply an `idempotency_key` field (min 10, max 128 characters) in the JSON payload body.
 
-*   **First Attempt**: The server locks the key, processes the request, saves the response status, and caches the result.
+*   **First Attempt**: The server locks the key, processes the request, and stores a minimal reference to the appointment (ids and a fingerprint of the request, no personal data).
 *   **Simultaneous Duplicate Request**: If a second request arrives while the first is still processing, the server immediately returns `409 Conflict` with `IDEMPOTENCY_IN_PROGRESS`.
-*   **Subsequent Retries**: Once processing completes, any subsequent request with the same key returns the cached successful response directly, bypassing re-execution.
+*   **Subsequent Retries**: Once processing completes, the same request with the same key does not run again. The caller is authorized again (role, or ownership and OTP), and the response is rebuilt from the current state of the appointment.
 *   **Errors / Rollbacks**: If the execution fails (raises an exception), the lock is released, allowing the client to safely retry.
 
 ### 5.2. Payment Webhook Ingestion Idempotency

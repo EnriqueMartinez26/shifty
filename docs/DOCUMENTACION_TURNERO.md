@@ -92,7 +92,7 @@ Shifty utiliza **PostgreSQL Row Level Security (RLS)**. Esto significa que el ai
 
 ### ⚡ Idempotencia y Resiliencia
 Para evitar que un cliente reserve dos veces el mismo turno si su internet falla al presionar "Confirmar", utilizamos un **Idempotency Guard** con **Redis**:
-- Si llega una petición con una `idempotency_key` ya procesada, el sistema devuelve el resultado original sin re-procesar la lógica de negocio.
+- Si llega una petición con una `idempotency_key` ya procesada, el sistema no repite la operación: vuelve a verificar los permisos de quien pide (rol y dueño del turno, o titular y OTP) y arma la respuesta con el estado actual del turno. Redis guarda solo una referencia, sin datos personales (#415). La misma clave con otro pedido o de otro usuario es 409 `IDEMPOTENCY_KEY_REUSED`.
 - Las claves de Redis del panel llevan la tienda adelante desde perf/f4-back (`panel:` y `panel-reschedule:` + `store_id`; `panel-client:` nace con ese formato y nunca existio sin el). Un reintento idempotente del auto-turno o de la reprogramacion del panel que cruza el deploy que cambio el formato no encuentra la respuesta cacheada: lo responde el chequeo del horario bajo el lock, con 409 `APPOINTMENT_CONFLICT` (o `NO_STAFF_AVAILABLE` si el profesional se elige solo), en vez del turno original. Es la ventana de un reintento en curso durante el deploy; no se pierde ni se duplica nada.
 
 ### 📅 Validación de Conflictos

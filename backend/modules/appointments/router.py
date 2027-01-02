@@ -18,7 +18,14 @@ from core.availability_cache import AvailabilityCacheClient
 from core.router import CanonicalAPIRouter
 from core.database import get_db, tenant_bypass
 from core.exceptions import PermissionDeniedException, ValidationException
-from core.idempotency import idempotency_guard, idempotency_release, idempotency_save
+from core.idempotency import (
+    OperationReference,
+    idempotency_guard,
+    idempotency_release,
+    idempotency_save,
+    read_reference,
+    request_fingerprint,
+)
 from core.keyset import (
     CURSOR_MAX_LENGTH,
     InvalidCursorError,
@@ -142,8 +149,7 @@ def get_appointment_service(
 def _as_seen_by(user: User, response: AppointmentResponse) -> AppointmentResponse:
     """La respuesta con la nota interna solo si a ``user`` le toca (#408).
 
-    Se aplica al responder, tambien sobre lo que devuelve la idempotencia: la
-    clave es de la tienda y quien repite puede tener otro rol que quien la uso.
+    Se aplica al responder: el service devuelve el turno con la nota.
     """
     visible = internal_notes_for(
         user, staff_id=response.staff_id, notes=response.notes_staff
@@ -318,9 +324,18 @@ async def book_appointment(
 
     # Idempotencia, por tienda (ver ``_panel_cache_key``).
     cache_key = _panel_cache_key("panel", user.store_id, data.idempotency_key)
-    cached_res = await idempotency_guard(cache_key, redis)
-    if cached_res:
-        return _as_seen_by(user, AppointmentResponse.model_validate(cached_res))
+    request = _booking_fingerprint("panel", data)
+    cached = await idempotency_guard(cache_key, redis)
+    if cached:
+        replayed = await svc.replayed(
+            await read_reference(cache_key, cached, redis),
+            actor=user,
+            request=request,
+            idempotency_key=data.idempotency_key,
+            starts_at=data.starts_at,
+            own_booking=True,
+        )
+        return _to_appointment_response(replayed, user)
 
     try:
         appointment, service, staff = await svc.book(
@@ -343,7 +358,7 @@ async def book_appointment(
         notes_staff=appointment.notes_staff,
         intake_answers=appointment.intake_answers or {},
     )
-    await idempotency_save(cache_key, payload.model_dump(mode="json"), redis)
+    await _save_reference(cache_key, appointment, user, request, redis)
     return _as_seen_by(user, payload)
 
 
@@ -357,6 +372,25 @@ def _panel_cache_key(kind: str, store_id: str, key: str) -> str:
     sigue siendo la ultima defensa (revision de perf/f4-back, 2026-09-24).
     """
     return f"{kind}:{store_id}:{key}"
+
+
+def _booking_fingerprint(kind: str, data: AppointmentCreate) -> str:
+    return request_fingerprint(
+        kind, data.model_dump(mode="json", exclude={"idempotency_key"})
+    )
+
+
+async def _save_reference(
+    cache_key: str, appointment: Appointment, user: User, request: str, redis: Redis
+) -> None:
+    """Deja la operacion repetible sin guardar datos del turno (#415)."""
+    reference = OperationReference(
+        public_id=appointment.public_id,
+        store_id=appointment.store_id,
+        subject_id=user.id,
+        request=request,
+    )
+    await idempotency_save(cache_key, reference.to_cache(), redis)
 
 
 def _panel_booking_staff(user: User, data: AppointmentCreate) -> str | None:
@@ -398,9 +432,17 @@ async def _book_for_client(
     desde otra tienda no devuelve este turno."""
     staff_id = _panel_booking_staff(user, data)
     cache_key = _panel_cache_key("panel-client", user.store_id, data.idempotency_key)
+    request = _booking_fingerprint("panel-client", data)
     cached = await idempotency_guard(cache_key, redis)
     if cached:
-        return _as_seen_by(user, AppointmentResponse.model_validate(cached))
+        replayed = await svc.replayed(
+            await read_reference(cache_key, cached, redis),
+            actor=user,
+            request=request,
+            idempotency_key=data.idempotency_key,
+            starts_at=data.starts_at,
+        )
+        return _to_appointment_response(replayed, user)
     try:
         appointment, service, staff = await svc.book_for_client(
             data={
@@ -432,7 +474,7 @@ async def _book_for_client(
         notes_staff=appointment.notes_staff,
         intake_answers=appointment.intake_answers or {},
     )
-    await idempotency_save(cache_key, payload.model_dump(mode="json"), redis)
+    await _save_reference(cache_key, appointment, user, request, redis)
     return _as_seen_by(user, payload)
 
 
@@ -613,9 +655,29 @@ async def reschedule_appointment(
     cache_key = _panel_cache_key(
         "panel-reschedule", user.store_id, data.idempotency_key
     )
+    request = request_fingerprint(
+        "panel-reschedule",
+        {
+            "appointment": public_id,
+            **data.model_dump(mode="json", exclude={"idempotency_key"}),
+        },
+    )
     cached = await idempotency_guard(cache_key, redis)
     if cached:
-        return _as_seen_by(user, AppointmentResponse.model_validate(cached))
+        if data.allow_outside_schedule:
+            require_roles(
+                user,
+                STORE_MANAGERS,
+                "Solo el dueno o administrador puede mover un turno fuera de horario",
+            )
+        replayed = await svc.replayed(
+            await read_reference(cache_key, cached, redis),
+            actor=user,
+            request=request,
+            idempotency_key=data.idempotency_key,
+            starts_at=data.new_starts_at,
+        )
+        return _to_appointment_response(replayed, user)
 
     try:
         new_appointment, service, staff = await svc.reschedule(
@@ -639,7 +701,7 @@ async def reschedule_appointment(
         notes_staff=new_appointment.notes_staff,
         intake_answers=new_appointment.intake_answers or {},
     )
-    await idempotency_save(cache_key, payload.model_dump(mode="json"), redis)
+    await _save_reference(cache_key, new_appointment, user, request, redis)
     return _as_seen_by(user, payload)
 
 

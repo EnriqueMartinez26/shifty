@@ -303,7 +303,13 @@ Una instrucción en lenguaje natural no es una garantía.
 6. **Idempotencia de mutaciones por `core/idempotency.py`** (Redis de
    ESTADO, `redis_state` por `REDIS_URL`, `noeviction`; fail-open
    documentado si Redis cae: `RedisError` → sigue sin protección). `idempotency_key` único en el turno. No se inventan claves
-   de idempotencia en otro lado.
+   de idempotencia en otro lado. De un turno creado o movido (panel y portal)
+   Redis guarda solo una referencia (ids y una huella HMAC del pedido), nunca
+   la respuesta: quien repite vuelve a pasar por sus permisos (rol y dueño del
+   turno, o titular y OTP) y la respuesta se arma con el estado actual; otro
+   pedido u otro usuario con la misma clave es 409 `IDEMPOTENCY_KEY_REUSED`
+   (#415, `test_idempotencia_sin_datos_personales.py`,
+   `test_pg_idempotencia_sin_datos_personales.py`).
 7. **Webhooks de MP**: HMAC + ventana de antigüedad + idempotencia por
    `event_id` + verificar collector y monto (`payments/router.py`,
    `processing.py`). Una notificación que se declara de otro tema (ningún

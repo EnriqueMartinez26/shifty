@@ -52,6 +52,7 @@ from core.exceptions import (
     ValidationException,
 )
 from core.feature_flags import is_store_feature_enabled
+from core.idempotency import OperationReference
 from core.rate_limit import (
     rate_limit_ip_key,
     subject_quota_allows,
@@ -72,6 +73,7 @@ from modules.appointments.guards import (
 )
 from infrastructure.persistence.models.appointment import BOOKED_VIA_PORTAL
 from modules.appointments.model import Appointment, AppointmentStatus
+from modules.appointments.replay import require_same_operation
 from modules.billing.dependencies import reject_new_public_business_when_suspended
 from modules.notifications.model import NotificationType
 from modules.notifications.tasks import (
@@ -82,6 +84,7 @@ from modules.notifications.tasks import (
 from modules.legal.versions import AcceptedVersions, check_accepted_versions
 from modules.otp.service import OtpService, mask_phone
 from modules.payments.deposit_channels import (
+    channel_for,
     DepositChannel,
     DepositChannels,
     FAR_WHATSAPP_RESCHEDULE_DENIED,
@@ -1124,6 +1127,112 @@ class PublicBookingService:
             deposit_rule_service=deposit.rule_service,
         )
 
+    async def replay_booking(
+        self,
+        reference: OperationReference,
+        data: PublicBookingCreate,
+        idempotency_key: str,
+        *,
+        request: str,
+        client_token: str | None,
+    ) -> PublicBookingResponse:
+        """La respuesta de una reserva ya hecha, armada con el estado de hoy.
+
+        No escribe nada. La reserva es anonima: el telefono tiene que seguir
+        siendo del titular del turno (una ficha anonimizada ya no lo tiene) y
+        el OTP se exige como al reservar (#415).
+        """
+        appointment, client = await self._owned_appointment(
+            reference.public_id, data.client_phone
+        )
+        store = await self.repo.get_store_by_id(appointment.store_id)
+        if store and is_store_feature_enabled(store.feature_flags, "otp_booking"):
+            await self._require_booking_otp(
+                OtpService(self.db), store.id, data.client_phone, client_token
+            )
+        require_same_operation(
+            reference,
+            appointment,
+            subject_id=client.id,
+            request=request,
+            idempotency_key=idempotency_key,
+            starts_at=data.starts_at,
+        )
+        service, staff = await self._service_and_staff(appointment)
+        payment = await self.db.scalar(
+            select(Payment).where(
+                Payment.appointment_id == appointment.id,
+                Payment.store_id == appointment.store_id,
+            )
+        )
+        redemption = await self.db.scalar(
+            select(PromotionRedemption).where(
+                PromotionRedemption.appointment_id == appointment.id,
+                PromotionRedemption.store_id == appointment.store_id,
+            )
+        )
+        return _replayed_booking_response(
+            data,
+            appointment,
+            service,
+            staff,
+            payment,
+            redemption,
+            # Una entrada vieja no prueba que el pedido sea el mismo: las
+            # respuestas guardadas no salen, vuelve lo que tipeo quien pide.
+            custom_fields=(
+                appointment.intake_answers or {}
+                if reference.request
+                else data.custom_fields
+            ),
+        )
+
+    async def replay_reschedule(
+        self,
+        reference: OperationReference,
+        data: ClientRescheduleRequest,
+        *,
+        request: str,
+        client_token: str | None,
+    ) -> PublicBookingResponse:
+        """La respuesta de una reprogramacion ya hecha: titularidad y OTP de
+        hoy, como la primera vez (#415). No escribe nada."""
+        appointment, client = await self._owned_appointment(
+            reference.public_id, data.phone
+        )
+        await require_recent_client_otp(
+            self.db,
+            store_id=appointment.store_id,
+            phone=data.phone,
+            client_token=client_token,
+        )
+        require_same_operation(
+            reference,
+            appointment,
+            subject_id=client.id,
+            request=request,
+            idempotency_key=data.idempotency_key,
+            starts_at=data.new_starts_at,
+        )
+        service, staff = await self._service_and_staff(appointment)
+        return _self_service_response(appointment, service, staff, client, data.phone)
+
+    async def _owned_appointment(
+        self, public_id: str, phone: str, *, lock: bool = False
+    ) -> tuple[Appointment, User]:
+        """El turno, solo si ``phone`` es el de su titular (403 si no)."""
+        query = select(Appointment).where(Appointment.id == public_id)
+        appointment = await self.db.scalar(query.with_for_update() if lock else query)
+        if not appointment:
+            raise AppointmentNotFoundException(public_id=public_id)
+
+        client = await self.repo.get_client_by_phone(appointment.store_id, phone)
+        if not client or client.id != appointment.client_id:
+            raise PermissionDeniedException(
+                action="El teléfono no coincide con el titular del turno"
+            )
+        return appointment, client
+
     async def _contact_verified(
         self, data: PublicBookingCreate, store: Store, client_token: str | None
     ) -> bool:
@@ -1723,19 +1832,7 @@ class PublicBookingService:
         turno: sin esto, quien solo conozca el public_id sabria si esta
         esperando pago (fuga menor de estado).
         """
-        appt_res = await self.db.execute(
-            select(Appointment).where(Appointment.id == public_id).with_for_update()
-        )
-        appointment = appt_res.scalar_one_or_none()
-        if not appointment:
-            raise AppointmentNotFoundException(public_id=public_id)
-
-        client = await self.repo.get_client_by_phone(appointment.store_id, phone)
-        if not client or client.id != appointment.client_id:
-            raise PermissionDeniedException(
-                action="El teléfono no coincide con el titular del turno"
-            )
-
+        appointment, client = await self._owned_appointment(public_id, phone, lock=True)
         await require_recent_client_otp(
             self.db,
             store_id=appointment.store_id,
@@ -1959,6 +2056,8 @@ def _rescheduled_copy(
         client_email=client.email,
         client_phone=client.phone,
         notes=original.notes,
+        # Del personal (#412): viaja con el turno y nunca sale por el portal.
+        notes_staff=original.notes_staff,
         intake_answers=original.intake_answers or {},
         idempotency_key=data.idempotency_key,
         status=estado,
@@ -2061,6 +2160,73 @@ def _self_service_response(
             service.name if service else "", appointment.extra_services_snapshot
         ),
         extra_services_amount=float(appointment.extra_services_amount or 0),
+    )
+
+
+def _replayed_booking_response(
+    data: PublicBookingCreate,
+    appointment: Appointment,
+    service: Service,
+    staff: Staff,
+    payment: Payment | None,
+    redemption: PromotionRedemption | None,
+    *,
+    custom_fields: dict[str, str],
+) -> PublicBookingResponse:
+    """``_booking_response`` desde la base, para la repeticion (#415).
+
+    Nombre, telefono y nota son los del pedido, como la primera vez: los de la
+    ficha pueden ser otros y quien reserva es anonimo. El link de pago sale
+    solo mientras el turno espera esa sena: nunca manda a pagar de nuevo un
+    cobro ya acreditado ni uno vencido.
+    """
+    awaiting = (
+        payment
+        if payment
+        and payment.is_live_charge
+        and appointment.status == AppointmentStatus.PENDING_PAYMENT.value
+        else None
+    )
+    channel = channel_for(awaiting.provider) if awaiting else None
+    total = appointment.price_amount or Decimal("0")
+    discount = redemption.discount_amount if redemption else Decimal("0")
+    addons_amount = appointment.addons_amount or Decimal("0")
+    extras_amount = appointment.extra_services_amount or Decimal("0")
+    return PublicBookingResponse(
+        public_id=appointment.public_id,
+        service_id=service.public_id,
+        service_name=service.name,
+        staff_id=staff.public_id,
+        staff_name=staff.display_name,
+        starts_at=appointment.starts_at,
+        ends_at=appointment.ends_at,
+        status=appointment.status,
+        client_name=data.client_name,
+        client_phone=data.client_phone,
+        notes=data.notes,
+        custom_fields=custom_fields,
+        payment_required=awaiting is not None,
+        deposit_channel=channel,
+        deposit_deadline=_deposit_deadline(appointment),
+        payment_status=payment.status if payment else None,
+        payment_link=(
+            awaiting.payment_link if awaiting and channel == "mercadopago" else None
+        ),
+        payment_public_id=payment.id if payment else None,
+        payment_amount=float(payment.amount) if payment else 0.0,
+        promotion_code=redemption.code_snapshot if redemption else None,
+        # El precio congelado ya trae el descuento, los adicionales y los
+        # extras: el del servicio principal sale despejando.
+        service_price=float(total + discount - addons_amount - extras_amount),
+        discount_amount=float(discount),
+        final_price=float(total),
+        addons=addon_lines(appointment.addons_snapshot),
+        addons_amount=float(addons_amount),
+        extra_services=extra_service_items(appointment.extra_services_snapshot),
+        services_label=services_label(
+            service.name, appointment.extra_services_snapshot
+        ),
+        extra_services_amount=float(extras_amount),
     )
 
 

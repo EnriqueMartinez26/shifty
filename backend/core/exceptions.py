@@ -200,6 +200,18 @@ class IdempotencyInProgressException(AppException):
         )
 
 
+class IdempotencyKeyReusedException(AppException):
+    """La clave de idempotencia ya nombra otra operación (#415). Neutro: no
+    dice cuál, ni de quién."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            message="Esa clave de idempotencia ya se usó para otra operación.",
+            http_status=HTTPStatus.CONFLICT,
+            error_code="IDEMPOTENCY_KEY_REUSED",
+        )
+
+
 class PermissionDeniedException(AppException):
     """El usuario no tiene permisos para realizar esta operación."""
 
