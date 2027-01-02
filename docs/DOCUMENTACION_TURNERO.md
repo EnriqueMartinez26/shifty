@@ -55,7 +55,8 @@ Un turno comienza en estado **PENDING** (no-terminal) cuando el cliente lo solic
 - `starts_at`: Fecha y hora de inicio.
 - `ends_at`: Calculado dinámicamente (`starts_at` + `service.duration`).
 - `idempotency_key`: Clave única para evitar reservas duplicadas por fallos de red.
-- `notes_staff`: Notas privadas visibles solo para el equipo del comercio.
+- `notes`: Comentario operativo del turno. Lo escribe el cliente al reservar o la tienda al cargar el turno; lo lee todo el personal y vuelve al cliente en la respuesta de "Mis turnos".
+- `notes_staff`: Nota interna. Solo la leen y editan el administrador y el profesional asignado al turno; el resto del personal recibe `null` y el cliente no la recibe nunca (`docs/ROLE_MATRIX.md`).
 - `cancelled_at` / `completed_at`: Timestamps de auditoría para reportes de performance.
 
 ---

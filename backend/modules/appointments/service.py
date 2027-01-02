@@ -47,6 +47,7 @@ from modules.appointments.guards import (
     reject_inactive,
     reject_reschedule_with_pending_deposit,
     reject_reschedule_with_remainder,
+    require_can_edit_internal_notes,
     require_can_manage_appointment,
 )
 from modules.appointments.working_hours import staff_ids_working_range
@@ -897,13 +898,14 @@ class AppointmentService:
     ) -> Appointment:
         """
         Actualiza las notas del profesional sobre el turno.
-        Solo STAFF o ADMIN pueden editar estas notas.
+        Solo el ADMIN o el profesional del turno (#408).
         """
         appointment = await self.uow.appointments.get_by_public_id(
             public_id, actor.store_id
         )
         if not appointment:
             raise AppointmentNotFoundException(public_id)
+        require_can_edit_internal_notes(appointment, actor)
 
         # La auditoria registra el hecho (quien, cuando, largo), nunca el
         # texto: las notas pueden ser clinicas y audit_logs no se purga

@@ -1,7 +1,8 @@
 """Guardas de los caminos del panel que sueltan o mueven un turno.
 
 Rol y duenio del turno (``require_can_manage_appointment``, D-20260929-03) y
-turno ya empezado (``reject_already_started``, D-20260929-05); abajo, la
+turno ya empezado (``reject_already_started``, D-20260929-05); quien lee y
+edita la nota interna (``internal_notes_for``, #408); abajo, la
 guarda del cobro vivo, compartida por los caminos que sueltan un turno.
 
 El grafo permite ``pending_payment -> cancelled`` porque un reembolso legitimo
@@ -42,6 +43,11 @@ from modules.users.model import User
 _ANY_APPOINTMENT_OF_THE_STORE = STORE_MANAGERS | {ROLE_RECEPTIONIST}
 
 
+def _owns_agenda(actor: User, staff_id: str) -> bool:
+    """El turno es de la agenda de este profesional (``Staff.id == User.id``)."""
+    return canonical_role(actor) == ROLE_PROFESSIONAL and staff_id == actor.id
+
+
 def require_can_manage_appointment(
     appointment: Appointment, actor: User, action: str
 ) -> None:
@@ -66,12 +72,34 @@ def require_can_manage_appointment(
     (cancelar y reprogramar si le tocan), asi que ese camino la corta antes
     con ``_require_payment_manager``; quitar ese chequeo la habilitaria.
     """
-    role = canonical_role(actor)
-    if role in _ANY_APPOINTMENT_OF_THE_STORE:
+    if canonical_role(actor) in _ANY_APPOINTMENT_OF_THE_STORE:
         return
-    if role == ROLE_PROFESSIONAL and appointment.staff_id == actor.id:
+    if _owns_agenda(actor, appointment.staff_id):
         return
     raise PermissionDeniedException(action)
+
+
+def _can_access_internal_notes(actor: User, staff_id: str) -> bool:
+    """``notes_staff``: admin, superadmin y el profesional del turno (#408).
+
+    La recepcion no, aunque gestione el turno: puede ser una nota clinica.
+    """
+    return canonical_role(actor) in STORE_MANAGERS or _owns_agenda(actor, staff_id)
+
+
+def internal_notes_for(actor: User, *, staff_id: str, notes: str | None) -> str | None:
+    """La nota interna de un turno de ``staff_id`` tal como la ve ``actor``.
+
+    Unica fuente de la regla de lectura: toda respuesta que lleve
+    ``notes_staff`` pasa por aca. ``None`` tambien para quien no puede verla.
+    """
+    return notes if _can_access_internal_notes(actor, staff_id) else None
+
+
+def require_can_edit_internal_notes(appointment: Appointment, actor: User) -> None:
+    """Edita la nota quien puede leerla (403 neutro): si no, la pisaria a ciegas."""
+    if not _can_access_internal_notes(actor, appointment.staff_id):
+        raise PermissionDeniedException("editar las notas internas de este turno")
 
 
 def reject_already_started(appointment: Appointment) -> None:
@@ -217,11 +245,13 @@ def reject_confirm_with_pending_deposit(
 
 __all__ = [
     "awaits_payment",
+    "internal_notes_for",
     "is_active",
     "reject_already_cancelled",
     "reject_already_started",
     "reject_confirm_with_pending_deposit",
     "reject_reschedule_with_pending_deposit",
     "reject_inactive",
+    "require_can_edit_internal_notes",
     "require_can_manage_appointment",
 ]

@@ -1340,7 +1340,9 @@ TABLA: tuple[Ruta, ...] = (
     R(
         "PATCH",
         "/appointments/{public_id}/notes-staff",
-        OPERATIVOS,
+        # #408: admin o el profesional DEL turno. El de la matriz no lo es (ver
+        # GESTORES_DE_CUALQUIER_TURNO): test_notas_internas_por_rol.py.
+        ADMINS,
         A.RECURSO,
         _notas,
         idor=IDOR_POR_ID,
