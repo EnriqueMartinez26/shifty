@@ -1,8 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import {
   paymentsService,
   type AppointmentSearchItem,
+  type AppointmentSearchFilters,
   type GatewayConfig,
   type MercadoPagoOAuthStart,
   type OutboxStats,
@@ -53,11 +54,24 @@ export const usePaymentsAppointments = () =>
     queryFn: () => paymentsService.getAppointments()
   })
 
+export const usePendingDepositAppointments = (
+  enabled: boolean,
+  filters: AppointmentSearchFilters = {}
+) =>
+  useInfiniteQuery({
+    queryKey: ['payments-pending-deposits', filters],
+    queryFn: ({ pageParam }) => paymentsService.getPendingDepositsPage(pageParam, filters),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+    enabled
+  })
+
 // El link crea (o reabre) el cobro del turno: la tarjeta de Cobros y el
 // resumen de pendientes quedan viejos (revision de la PR #131, S3).
 const PAYMENT_LINK_QUERIES = [
   ['payments-reconciliation-summary'],
-  ['payments-appointments']
+  ['payments-appointments'],
+  ['payments-pending-deposits']
 ] as const
 
 export const useCreatePaymentPreference = () => {
@@ -109,6 +123,7 @@ export const useUpdatePromotion = () => {
 const PAYMENT_STATE_QUERIES = [
   ['payments-reconciliation-summary'],
   ['payments-appointments'],
+  ['payments-pending-deposits'],
   ['payments-outbox-stats'],
   ['calendar-agenda']
 ] as const
@@ -142,6 +157,7 @@ export const useManualConfirmPayment = () => {
 const REMAINDER_QUERIES = [
   ['payments-reconciliation-summary'],
   ['payments-appointments'],
+  ['payments-pending-deposits'],
   ['reports-summary'],
   ['reports-professionals'],
   ['dashboard-summary']

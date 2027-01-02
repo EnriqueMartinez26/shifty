@@ -47,6 +47,7 @@ const clavesInvalidadas = (spy: jest.SpyInstance) =>
 const CLAVES_DEL_COBRO = [
   ['payments-reconciliation-summary'],
   ['payments-appointments'],
+  ['payments-pending-deposits'],
   ['payments-outbox-stats'],
   ['calendar-agenda']
 ]
@@ -79,7 +80,8 @@ describe('usePayments: mutaciones que cambian el estado del cobro', () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(clavesInvalidadas(invalidateSpy)).toEqual([
       ['payments-reconciliation-summary'],
-      ['payments-appointments']
+      ['payments-appointments'],
+      ['payments-pending-deposits']
     ])
   })
 
@@ -134,6 +136,7 @@ describe('usePayments: el resto del turno', () => {
   const CLAVES_DEL_RESTO = [
     ['payments-reconciliation-summary'],
     ['payments-appointments'],
+    ['payments-pending-deposits'],
     ['reports-summary'],
     ['reports-professionals'],
     ['dashboard-summary']

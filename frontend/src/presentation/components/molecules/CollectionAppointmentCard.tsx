@@ -22,7 +22,10 @@ interface CollectionAppointmentCardProps {
   startsAt: string
   status: string
   charge: AppointmentCharge
-  pendingDeposit?: { expiresAt: string | null }
+  pendingDeposit?: {
+    expiresAt: string | null
+    channel?: 'mercadopago' | 'whatsapp' | null
+  }
   /**
    * Parte del precio del turno que son adicionales. La busqueda de Cobros trae
    * solo el importe, no el detalle (el detalle se ve en la agenda).
@@ -174,9 +177,21 @@ export const CollectionAppointmentCard: React.FC<CollectionAppointmentCardProps>
           </p>
         )}
         <ChargeSummary charge={charge} isPendingDeposit={pendingDeposit !== undefined} />
-        {expiry !== null && expiry !== undefined && (
+        {pendingDeposit && (
           <p className="text-[11px] font-bold mt-1" style={{ color: colors2000s.text.secondary }}>
-            Vencimiento de la seña: <time dateTime={expiry}>{formatDateTimeEsAr(expiry)}</time>
+            {pendingDeposit.channel === 'mercadopago'
+              ? 'Mercado Pago'
+              : pendingDeposit.channel === 'whatsapp'
+                ? 'WhatsApp'
+                : 'Seña'}{' '}
+            · Vencimiento:{' '}
+            {expiry === null || expiry === undefined ? (
+              'Sin vencimiento'
+            ) : new Date(expiry).getTime() <= Date.now() ? (
+              'Vencida'
+            ) : (
+              <time dateTime={expiry}>{formatDateTimeEsAr(expiry)}</time>
+            )}
           </p>
         )}
       </div>

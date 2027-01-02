@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 
 import CollectionsPage, { CollectionsView } from './Collections'
 
@@ -23,8 +23,7 @@ jest.mock('../hooks/useStoreWriteAccess', () => ({
   useStoreWriteAccess: () => ({ readOnly: false, reason: null })
 }))
 
-// #405: keep the observed RED until the pending-deposit HTTP contract is available.
-it.skip('shows the next deposit to expire even when it falls outside the first start-time page', async () => {
+it('shows pending deposits beyond the legacy 20-row cap in server expiry order', async () => {
   const hour = 60 * 60 * 1000
   const now = Date.now()
   const soonestIndex = 55
@@ -42,17 +41,25 @@ it.skip('shows the next deposit to expire even when it falls outside the first s
       payment_amount: '800.00'
     }
   }))
-  // Model the observed contract: start-time order with an opaque next cursor;
-  // the wire projection omits the deposit deadline.
+  const orderedDeposits = [...deposits].sort((left, right) => left.deadline - right.deadline)
+  // Model the pending-deposit contract: server expiry order and explicit metadata.
   mockGet.mockImplementation(
-    async (_url: string, { params }: { params: { after?: string; page_size: number } }) => {
-      const start = Number(params.after ?? 0)
+    async (
+      _url: string,
+      { params }: { params: { after?: string; page_size: number; pending_deposits?: boolean } }
+    ) => {
+      const start = Number((params.after ?? '').replace('cursor-', '') || 0)
       const end = start + params.page_size
       return {
         data: {
-          results: deposits.slice(start, end).map(({ appointment }) => appointment),
-          total: deposits.length,
-          next_cursor: end < deposits.length ? String(end) : null
+          results: orderedDeposits.slice(start, end).map(({ deadline, appointment }) => ({
+            ...appointment,
+            deposit_pending: true,
+            deposit_channel: 'whatsapp',
+            deposit_expires_at: new Date(deadline).toISOString()
+          })),
+          total: orderedDeposits.length,
+          next_cursor: end < orderedDeposits.length ? `cursor-${end}` : null
         }
       }
     }
@@ -65,10 +72,23 @@ it.skip('shows the next deposit to expire even when it falls outside the first s
     </QueryClientProvider>
   )
 
+  fireEvent.click(screen.getByRole('button', { name: 'Señas pendientes' }))
   const later = await screen.findByText('Cliente 0')
-  const nextDeposit = deposits.reduce((soonest, deposit) =>
-    deposit.deadline < soonest.deadline ? deposit : soonest
-  )
+  fireEvent.click(screen.getByRole('button', { name: 'Cargar más señas' }))
+  await screen.findByText('Cliente 60')
+  expect(screen.getAllByText(/^Cliente \d+$/)).toHaveLength(61)
+  expect(mockGet).toHaveBeenNthCalledWith(2, '/appointments/search', {
+    params: { pending_deposits: true, page_size: 50, include_total: true }
+  })
+  expect(mockGet).toHaveBeenNthCalledWith(3, '/appointments/search', {
+    params: {
+      pending_deposits: true,
+      page_size: 50,
+      include_total: false,
+      after: 'cursor-50'
+    }
+  })
+  const nextDeposit = orderedDeposits[0]!
   const next = screen.queryByText(nextDeposit.appointment.client_name)
   expect(next).not.toBeNull()
   expect(next?.compareDocumentPosition(later)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
@@ -94,7 +114,7 @@ const suppliedDeposit = (
     payment_status: 'pending',
     payment_amount: '800.00'
   },
-  pendingDeposit: { expiresAt }
+  pendingDeposit: { expiresAt, channel: 'whatsapp' as 'whatsapp' | 'mercadopago' }
 })
 
 const renderSuppliedPages = (pages: readonly (readonly ReturnType<typeof suppliedDeposit>[])[]) => {
@@ -118,10 +138,10 @@ const renderSuppliedPages = (pages: readonly (readonly ReturnType<typeof supplie
 
 describe('Collections pending-deposit consumer', () => {
   it('shows the supplied expiry in Argentina time, not the appointment time', () => {
-    const expiry = '2027-01-01T02:00:00Z'
+    const expiry = '2027-02-01T02:00:00Z'
     renderSuppliedPages([[suppliedDeposit('next', expiry)]])
 
-    const deadline = screen.getByText('31/12/2026, 23:00')
+    const deadline = screen.getByText('31/01/2027, 23:00')
     expect(deadline.tagName).toBe('TIME')
     expect(deadline).toHaveAttribute('datetime', expiry)
   })
@@ -130,7 +150,22 @@ describe('Collections pending-deposit consumer', () => {
     const { container } = renderSuppliedPages([[suppliedDeposit('no-deadline', null)]])
 
     expect(screen.getByText(/^Seña pendiente/)).toBeInTheDocument()
+    expect(screen.getByText(/WhatsApp · Vencimiento: Sin vencimiento/)).toBeInTheDocument()
     expect(container.querySelector('time')).toBeNull()
+  })
+
+  it('labels an expired server deadline without deriving another expiry', () => {
+    renderSuppliedPages([[suppliedDeposit('expired', '2020-01-01T00:00:00Z')]])
+
+    expect(screen.getByText(/WhatsApp · Vencimiento: Vencida/)).toBeInTheDocument()
+  })
+
+  it('shows Mercado Pago as the server-provided deposit channel', () => {
+    const row = suppliedDeposit('mercadopago', '2027-01-01T02:00:00Z')
+    row.pendingDeposit.channel = 'mercadopago'
+    renderSuppliedPages([[row]])
+
+    expect(screen.getByText(/Mercado Pago · Vencimiento:/)).toBeInTheDocument()
   })
 
   it('renders all 61 supplied rows once in expiry order, keeping the source tie-break across pages', () => {

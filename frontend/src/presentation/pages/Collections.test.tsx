@@ -52,6 +52,17 @@ jest.mock('../hooks/usePayments', () => ({
     error: mockAppointmentsError,
     refetch: mockRefetchAppointments
   }),
+  usePendingDepositAppointments: () => ({
+    data: { pages: [] },
+    error: null,
+    fetchStatus: 'idle',
+    isFetching: false,
+    isLoading: false,
+    refetch: jest.fn(),
+    hasNextPage: false,
+    isFetchingNextPage: false,
+    fetchNextPage: jest.fn()
+  }),
   useReconciliationSummary: (enabled?: boolean) => mockUseReconciliationSummary(enabled),
   useCreatePaymentPreference: () => ({ mutateAsync: mockCreatePreference, data: undefined }),
   useManualConfirmPayment: () => ({ mutateAsync: mockManualConfirm, isPending: false }),
