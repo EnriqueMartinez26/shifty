@@ -15,8 +15,8 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 import modules.payments.service as payments_service
 from core.database import tenant_bypass
@@ -137,16 +137,49 @@ async def test_dos_corridas_del_outbox_vencen_el_link_una_sola_vez(
             assert evento.error is None
 
 
+async def _sembrar_outbox_representativo(owner_engine: AsyncEngine) -> None:
+    """3.800 mensajes ya procesados y los 200 mas nuevos pendientes.
+
+    INSERT y ANALYZE van en la misma transaccion: un autoanalyze que corra
+    despues ve las mismas filas. Son menos que la muestra de ANALYZE (30.000),
+    que las lee todas: las estadisticas no dependen del muestreo.
+    """
+    async with owner_engine.begin() as conn:
+        await conn.execute(
+            text(
+                "insert into outbox_messages (id, event_type, payload, processed_at, "
+                "attempts, is_active, created_at, updated_at) "
+                "select 'PLAN' || lpad(g::text, 20, '0'), "
+                "case when g % 2 = 0 then 'email.send' "
+                "else 'appointment.booked_online' end, "
+                "json_build_object('relleno', repeat('x', 400)), "
+                "case when g <= 3800 then now() end, 0, true, "
+                "now() - (4000 - g) * interval '1 second', now() "
+                "from generate_series(1, 4000) g"
+            )
+        )
+        await conn.execute(text("analyze outbox_messages"))
+
+
 @pytest.mark.asyncio
 async def test_el_lote_principal_del_outbox_usa_el_indice_parcial(
     app_sessions: async_sessionmaker[AsyncSession],
+    owner_engine: AsyncEngine,
 ) -> None:
     """El filtro ``event_type != 'payment.preference.expire'`` (B1-04) es un
     predicado extra sobre las filas de ``ix_outbox_pending``: el planner lo
-    sigue usando. Con ``enable_seqscan = off`` el plan solo puede ser otro si
-    el WHERE ya no implica ``processed_at IS NULL``."""
-    from sqlalchemy import text
+    sigue usando. Con ``enable_seqscan = off`` y el outbox sembrado, el plan
+    solo es otro si el WHERE ya no implica ``processed_at IS NULL`` o si falta
+    el indice.
 
+    Issue #413 (2027-01-01): en CI fallaba a veces con un Sort sobre
+    ``ix_outbox_email_due``, que es parcial con el mismo predicado. La tabla
+    estaba vacia, pero TRUNCATE no borra ``pg_statistic``: si el autoanalyze
+    habia corrido durante OTRA prueba con mensajes pendientes, el planner
+    estimaba con esas filas y ordenar una o dos salia mas barato. Por eso se
+    siembra y se corre ANALYZE antes del EXPLAIN, despues de capturar la
+    consulta (el lote procesaria las filas): con esos datos el indice parcial
+    cuesta unas 9 veces menos que el otro (31 contra 287)."""
     import modules.payments.jobs as jobs
 
     capturado: list[Any] = []
@@ -165,6 +198,7 @@ async def test_el_lote_principal_del_outbox_usa_el_indice_parcial(
             db.execute = original  # type: ignore[method-assign]
 
             assert capturado, "no se ejecuto el lote principal"
+            await _sembrar_outbox_representativo(owner_engine)
             sql = capturado[0].compile(
                 dialect=db.get_bind().dialect, compile_kwargs={"literal_binds": True}
             )
