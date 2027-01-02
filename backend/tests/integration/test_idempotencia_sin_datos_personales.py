@@ -248,6 +248,23 @@ async def test_la_clave_de_otra_persona_de_la_tienda_no_repite_su_operacion(
 
 
 @pytest.mark.asyncio
+async def test_el_auto_turno_con_otro_profesional_lo_repite_su_duenio(
+    client: AsyncClient, test_session: AsyncSession
+) -> None:
+    """Un profesional que se agenda con un colega no maneja ese turno, pero es
+    su cliente: el reintento le devuelve la respuesta y no un 403."""
+    c = await _panel(client, test_session, "colega", "otro_profesional")
+    rol, clave = "otro_profesional", "colega-panel-0001"
+
+    primera = await _repetir(client, c, rol, "alta propia", clave)
+    repetida = await _repetir(client, c, rol, "alta propia", clave)
+
+    assert primera.status_code == 201, primera.text
+    assert repetida.status_code == 201, repetida.text
+    assert sin_zona(repetida.json()) == sin_zona(primera.json())
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("formato", ["nuevo", "anterior"])
 async def test_la_misma_clave_para_otra_operacion_del_panel_es_409(
     client: AsyncClient, test_session: AsyncSession, formato: str
@@ -394,6 +411,42 @@ async def test_repetir_la_reprogramacion_exige_el_otp_de_hoy(
     de_nuevo = await client.patch(_ruta(turno), json=_mover(t))
     assert (de_nuevo.status_code, de_nuevo.json()) == (200, primera.json())
     assert await _contar(test_session, Appointment) == 2
+
+
+@pytest.mark.asyncio
+async def test_otro_cliente_de_la_tienda_no_toca_ni_repite_un_turno_ajeno(
+    client: AsyncClient, test_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tener ficha en la tienda no alcanza: el turno tiene que ser suyo."""
+    t, turno = await _con_turno(client, monkeypatch, "otro-titular")
+    movida = await client.patch(_ruta(turno), json=_mover(t))
+    assert movida.status_code == 200, movida.text
+    nuevo = movida.json()["public_id"]
+    await test_session.execute(
+        update(User).where(User.phone == "5491155558001").values(phone="5491155550000")
+    )
+    await test_session.commit()
+    ajena = await client.post(
+        "/public/appointments",
+        json=_reserva(
+            t,
+            "otro-titular-alta-2",
+            starts_at=(t.slot + timedelta(hours=4)).isoformat(),
+            client_email="segundo@example.com",
+        ),
+    )
+    assert ajena.status_code == 201, ajena.text
+
+    # El telefono del pedido es hoy el de otro cliente de la misma tienda.
+    repetida = await client.patch(_ruta(turno), json=_mover(t))
+    cancelar = await client.patch(
+        f"/public/client/appointments/{nuevo}/cancel", json={"phone": TELEFONO}
+    )
+
+    for res in (repetida, cancelar):
+        assert res.status_code == 403, res.text
+        assert res.json()["error_code"] == "PERMISSION_DENIED"
+        _sin_datos(res)
 
 
 @pytest.mark.asyncio

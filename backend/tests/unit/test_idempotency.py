@@ -4,7 +4,42 @@ import pytest
 from redis.exceptions import RedisError, TimeoutError
 from unittest.mock import AsyncMock
 
-from core.idempotency import idempotency_guard, idempotency_release, idempotency_save
+from core.idempotency import (
+    idempotency_guard,
+    idempotency_release,
+    idempotency_save,
+    read_reference,
+)
+
+
+@pytest.mark.asyncio
+async def test_la_entrada_vieja_se_pisa_sin_revivirla_ni_estirar_su_vencimiento() -> (
+    None
+):
+    """#415: la respuesta entera se reemplaza por la referencia. Con ``XX`` una
+    entrada que vencio entre medio no vuelve; con ``KEEPTTL`` no dura mas."""
+    redis = AsyncMock()
+
+    reference = await read_reference(
+        "vieja", {"public_id": "turno-1", "notes": "texto viejo"}, redis
+    )
+
+    assert (reference.public_id, reference.request) == ("turno-1", None)
+    redis.set.assert_awaited_once()
+    (clave, valor), opciones = redis.set.await_args
+    assert clave == "idempotency:vieja"
+    assert "texto viejo" not in valor
+    assert opciones == {"xx": True, "keepttl": True}
+
+
+@pytest.mark.asyncio
+async def test_si_redis_cae_al_pisar_la_entrada_vieja_la_repeticion_sigue() -> None:
+    redis = AsyncMock()
+    redis.set.side_effect = TimeoutError("timeout")
+
+    reference = await read_reference("vieja", {"public_id": "turno-1"}, redis)
+
+    assert reference.public_id == "turno-1"
 
 
 @pytest.mark.asyncio

@@ -40,6 +40,7 @@ from tests.integration.test_notas_internas_por_rol import (
     ROLES,
     _caso,
     _escribir,
+    sin_zona,
 )
 
 EN_DOS_HORAS = timedelta(hours=2)
@@ -93,7 +94,8 @@ async def test_la_nota_viaja_aunque_quien_mueve_no_la_lea(
     for rol in (mueve, *ROLES):
         headers = auth_headers(c.tokens[rol])
         visible = NOTA if rol in LEEN else None
-        # El mismo pedido repetido por otro rol: lo guardado trae la nota.
+        # Repite quien movio, con la nota segun su rol; la clave de otro es
+        # 409, y 403 si no puede mover ese turno (#415).
         repetida = await _reprogramar(client, c.turno, c.tokens[rol], cuando)
         busqueda = await client.get("/appointments/search", headers=headers)
         dia = await client.get(
@@ -101,7 +103,12 @@ async def test_la_nota_viaja_aunque_quien_mueve_no_la_lea(
             headers=headers,
             params={"date": cuando.date().isoformat()},
         )
-        assert repetida.json() == {**res.json(), "notes_staff": visible}, rol
+        if rol == mueve:
+            assert sin_zona(repetida.json()) == sin_zona(res.json()), rol
+        else:
+            codigo = 403 if rol == "otro_profesional" else 409
+            assert repetida.status_code == codigo, repetida.text
+            assert NOTA not in repetida.text
         hallados = {t["public_id"]: t for t in busqueda.json()["results"]}
         assert hallados[nuevo.id]["notes_staff"] == visible, rol
         assert {t["notes_staff"] for t in hallados.values()} == {visible}, rol
