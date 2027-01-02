@@ -236,8 +236,9 @@ async def test_la_repeticion_idempotente_aplica_la_regla_a_quien_repite(
 ) -> None:
     """Quien repite ve la nota segun su rol de hoy (la clave de otro: 409, #415).
 
-    Hoy un turno recien creado no tiene nota; se la pone en lo guardado para
-    fijar que la regla se aplica al leerlo y no depende de quien lo guardo.
+    Un alta nace sin nota (reprogramar la copia, #412); se la pone en lo
+    guardado para fijar que la regla se aplica al leerlo y no depende de
+    quien lo guardo.
     """
     c = await _caso(client, test_session, f"nota-idem-{camino[-5:]}-{rol[:5]}", rol)
     primera = await _repetir(client, c, rol, camino, "nota-idem-0001")

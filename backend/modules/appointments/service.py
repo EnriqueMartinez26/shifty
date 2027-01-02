@@ -1482,6 +1482,9 @@ def _rescheduled_copy(
         client_email=original.client_email,
         client_phone=original.client_phone,
         notes=original.notes,
+        # La nota interna tambien, aunque quien mueve no la pueda leer (#412):
+        # se copia de la fila y la respuesta la filtra ``internal_notes_for``.
+        notes_staff=original.notes_staff,
         intake_answers=original.intake_answers or {},
         idempotency_key=idempotency_key,
         # Lo movio la tienda: el turno nuevo es del panel aunque el original

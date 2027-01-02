@@ -2056,6 +2056,8 @@ def _rescheduled_copy(
         client_email=client.email,
         client_phone=client.phone,
         notes=original.notes,
+        # Del personal (#412): viaja con el turno y nunca sale por el portal.
+        notes_staff=original.notes_staff,
         intake_answers=original.intake_answers or {},
         idempotency_key=data.idempotency_key,
         status=estado,
