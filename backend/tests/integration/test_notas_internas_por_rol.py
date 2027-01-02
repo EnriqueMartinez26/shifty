@@ -201,6 +201,15 @@ async def test_reprogramar_desde_recepcion_no_muestra_ni_borra_la_nota(
     assert await _nota_en_base(test_session, c.turno) == NOTA
 
 
+def sin_zona(cuerpo: dict[str, Any]) -> dict[str, Any]:
+    """SQLite pierde la zona de una fecha releida; Postgres no, y ahi la
+    igualdad es exacta (``test_pg_idempotencia_sin_datos_personales``)."""
+    return {
+        k: v.removesuffix("Z") if k in ("starts_at", "ends_at") else v
+        for k, v in cuerpo.items()
+    }
+
+
 async def _repetir(
     client: AsyncClient, c: Caso, rol: str, camino: str, clave: str
 ) -> Any:
@@ -220,36 +229,28 @@ async def _repetir(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rol", ["admin", "asignado", "recepcion"])
 @pytest.mark.parametrize("camino", ["alta propia", "alta para cliente", "reprogramar"])
 async def test_la_repeticion_idempotente_aplica_la_regla_a_quien_repite(
-    client: AsyncClient, test_session: AsyncSession, camino: str
+    client: AsyncClient, test_session: AsyncSession, camino: str, rol: str
 ) -> None:
-    """La clave es de la tienda: la respuesta guardada por un rol la pide otro.
+    """Quien repite ve la nota de hoy segun su rol.
 
-    Hoy un turno recien creado no tiene nota; se la pone en lo guardado para
-    fijar que la regla se aplica al leerlo y no depende de quien lo guardo.
+    La clave de otra persona es 409 desde el 2027-01-02 (#415,
+    ``test_idempotencia_sin_datos_personales``).
     """
-    roles = ["admin", "asignado", "recepcion"]
-    if camino == "reprogramar":  # en las altas, 403 antes de leer lo guardado
-        roles.append("otro_profesional")
-    c = await _caso(client, test_session, f"nota-idem-{camino[-5:]}", *roles)
-    clave = f"nota-idem-{camino.replace(' ', '-')}"
-    primera = await _repetir(client, c, "recepcion", camino, clave)
+    c = await _caso(client, test_session, f"nota-idem-{camino[-5:]}-{rol[:5]}", rol)
+    primera = await _repetir(client, c, rol, camino, "nota-idem-0001")
     assert primera.status_code in (200, 201), primera.text
+    await _escribir(test_session, primera.json()["public_id"], notes_staff=NOTA)
 
-    redis = await app.dependency_overrides[get_redis]()
-    [guardada] = [k for k in redis.store if k.endswith(clave)]
-    redis.store[guardada] = json.dumps(
-        {**json.loads(redis.store[guardada]), "notes_staff": NOTA}
-    )
+    repetida = await _repetir(client, c, rol, camino, "nota-idem-0001")
 
-    for rol in ("recepcion", *roles, "recepcion"):
-        repetida = await _repetir(client, c, rol, camino, clave)
-        assert repetida.status_code == primera.status_code, repetida.text
-        assert repetida.json() == {
-            **primera.json(),
-            "notes_staff": NOTA if rol in LEEN else None,
-        }
+    assert repetida.status_code == primera.status_code, repetida.text
+    assert sin_zona(repetida.json()) == {
+        **sin_zona(primera.json()),
+        "notes_staff": NOTA if rol in LEEN else None,
+    }
 
 
 @pytest.mark.asyncio

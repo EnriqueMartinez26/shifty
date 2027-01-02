@@ -1,5 +1,8 @@
 import asyncio
+import hashlib
+import hmac
 import json
+from dataclasses import asdict, dataclass
 from typing import Any, cast
 
 from redis.asyncio import Redis
@@ -8,6 +11,7 @@ import structlog
 
 from core.exceptions import IdempotencyInProgressException
 from core.redis import REDIS_UNAVAILABLE_ERRORS
+from core.security import derive_key
 
 PROCESSING_VALUE = "PROCESSING"
 # La marca PROCESSING tiene que durar mas que el request que la toma: si vence
@@ -23,7 +27,71 @@ PROCESSING_VALUE = "PROCESSING"
 PROCESSING_TTL_MS = 60_000
 RESULT_TTL_SECONDS = 86_400
 MAX_WAIT_SECONDS = 10
+REFERENCE_VERSION = 2
 logger = structlog.get_logger()
+
+
+@dataclass(frozen=True, slots=True)
+class OperationReference:
+    """Lo que Redis guarda de un turno creado o movido (#415, 2027-01-02).
+
+    Solo ids y una huella: antes se guardaba la respuesta entera 24 horas
+    (nombre, telefono, notas, respuestas del formulario), que sobrevivia a la
+    anonimizacion y se devolvia sin volver a mirar los permisos. Quien repite
+    relee el turno de la base y vuelve a autorizar.
+
+    Un campo en ``None`` no se compara. En el portal la tienda y el titular
+    van adentro de la huella y se releen de la base; en una entrada del
+    formato anterior faltan los tres.
+    """
+
+    public_id: str
+    store_id: str | None = None
+    # Quien hizo la operacion: el usuario del panel o la ficha del cliente.
+    subject_id: str | None = None
+    request: str | None = None
+
+    def to_cache(self) -> dict[str, Any]:
+        return {"v": REFERENCE_VERSION, **asdict(self)}
+
+
+def request_fingerprint(operation: str, payload: dict[str, Any]) -> str:
+    """Huella del pedido, para no repetir la respuesta de otro distinto.
+
+    HMAC con clave derivada y no un hash a secas: el pedido lleva telefono y
+    nombre, que se adivinan probando.
+    """
+    body = json.dumps([operation, payload], sort_keys=True, separators=(",", ":"))
+    return hmac.new(
+        derive_key("idempotency-request"), body.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+
+
+async def read_reference(
+    key: str, cached: dict[str, Any], redis: Redis
+) -> OperationReference:
+    """La referencia guardada en ``cached`` (lo que devolvio la guarda).
+
+    Una entrada del formato anterior (la respuesta entera) vale como
+    referencia al turno y nada mas: sus textos no se usan, y se pisa con la
+    referencia sin estirarle el vencimiento.
+    """
+    if cached.get("v") == REFERENCE_VERSION:
+        return OperationReference(
+            public_id=cached["public_id"],
+            store_id=cached["store_id"],
+            subject_id=cached["subject_id"],
+            request=cached["request"],
+        )
+    reference = OperationReference(public_id=str(cached["public_id"]))
+    cache_key = f"idempotency:{key}"
+    try:
+        await redis.set(
+            cache_key, json.dumps(reference.to_cache()), xx=True, keepttl=True
+        )
+    except REDIS_UNAVAILABLE_ERRORS as exc:
+        _log_redis_fallback("read_reference", cache_key, exc)
+    return reference
 
 
 def _log_redis_fallback(operation: str, key: str, exc: Exception) -> None:

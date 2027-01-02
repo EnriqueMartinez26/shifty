@@ -104,8 +104,10 @@ class MockRedis:
         nx: bool | None = None,
         px: int | None = None,
         ex: int | None = None,
+        xx: bool = False,
+        keepttl: bool = False,
     ) -> bool | None:
-        if nx and key in self.store:
+        if (nx and key in self.store) or (xx and key not in self.store):
             return None
         self.store[key] = str(value)
         return True
