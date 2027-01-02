@@ -52,6 +52,15 @@ describe('parseAmountInput', () => {
       error: 'El importe tiene que ser mayor a cero.'
     })
   })
+
+  it('admite cero solo cuando el consumidor lo habilita', () => {
+    expect(parseAmountInput('$ 0,00', { allowZero: true })).toEqual({ ok: true, value: 0 })
+    expect(parseAmountInput('$ 0,00')).toEqual({
+      ok: false,
+      error: 'El importe tiene que ser mayor a cero.'
+    })
+    expect(parseAmountInput('0,000', { allowZero: true }).ok).toBe(false)
+  })
 })
 
 describe('formatAmountInput', () => {

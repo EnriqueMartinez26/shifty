@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Service } from '@domain/entities/Service'
 import type { IServiceRepository } from '@domain/repositories/IServiceRepository'
 
-import { ServiceService } from '@application/services/ServiceService'
+import { serviceService, ServiceService } from '@application/services/ServiceService'
 
 import { ValidationError } from '@shared/errors/ValidationError'
 
@@ -13,7 +13,7 @@ import { ServiceFormModal } from './ServiceFormModal'
 // import.meta, que ts-jest no compila): se mockea el cliente HTTP.
 jest.mock('@infrastructure/http/client', () => ({
   __esModule: true,
-  default: {}
+  default: { post: jest.fn(), patch: jest.fn() }
 }))
 
 /**
@@ -43,6 +43,119 @@ const servicioConSena = () =>
 const sinImagen = () => ({ onUploadImage: jest.fn(), onRemoveImage: jest.fn() })
 
 const montoDeSena = () => screen.getByLabelText<HTMLInputElement>(/Porcentaje \(%\)|Monto fijo/)
+
+describe('ServiceFormModal — precio del servicio', () => {
+  const renderForm = (editingService?: Service) => {
+    const response = {
+      data: { ...servicioConSena().toPrimitives(), public_id: 'svc_1' }
+    }
+    const {
+      default: { post, patch }
+    } = jest.requireMock<{ default: { post: jest.Mock; patch: jest.Mock } }>(
+      '@infrastructure/http/client'
+    )
+    post.mockReset().mockResolvedValue(response)
+    patch.mockReset().mockResolvedValue(response)
+    const close = jest.fn()
+
+    render(
+      <ServiceFormModal
+        isOpen
+        onClose={close}
+        onSubmit={async (data) => {
+          if (editingService) {
+            await serviceService.updateService(editingService.id, data)
+          } else {
+            await serviceService.createService(data)
+          }
+        }}
+        editingService={editingService}
+        {...sinImagen()}
+      />
+    )
+
+    if (!editingService) {
+      fireEvent.change(screen.getByPlaceholderText('Ej: Corte de Cabello Premium'), {
+        target: { value: 'Corte' }
+      })
+    }
+
+    const input = screen.getByLabelText<HTMLInputElement>('Precio ($)')
+    const submit = () =>
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: editingService ? /Guardar Cambios/i : /Crear Servicio/i
+        })
+      )
+
+    return { input, submit, write: editingService ? patch : post, close }
+  }
+
+  it.each([
+    ['7200', 7200, '$ 7.200'],
+    ['7.200', 7200, '$ 7.200'],
+    ['$ 7.200', 7200, '$ 7.200'],
+    ['$ 7.200,50', 7200.5, '$ 7.200,50'],
+    ['0', 0, '$ 0'],
+    ['10.000.000', 10_000_000, '$ 10.000.000']
+  ])('manda "%s" como %d en el POST sin modificar lo escrito', async (text, expected, preview) => {
+    const { input, submit, write, close } = renderForm()
+    fireEvent.change(input, { target: { value: text } })
+    expect(input.value).toBe(text)
+    expect(screen.getByText(preview)).toBeInTheDocument()
+    submit()
+
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1))
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(write).toHaveBeenCalledWith('/services/', expect.objectContaining({ price: expected }))
+  })
+
+  it.each([
+    [null, 12000.79],
+    ['$ 7.200,05', 7200.05],
+    ['0', 0]
+  ])('manda "%s" como %d en el PATCH preservando un precio existente', async (text, expected) => {
+    const service = Service.fromPrimitives({ ...servicioConSena().toPrimitives(), price: 12000.79 })
+    const { input, submit, write, close } = renderForm(service)
+
+    expect(input.value).toBe('12000,79')
+    if (text !== null) {
+      fireEvent.change(input, { target: { value: text } })
+      expect(input.value).toBe(text)
+    }
+    submit()
+
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1))
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(write).toHaveBeenCalledWith(
+      '/services/svc_1',
+      expect.objectContaining({ price: expected })
+    )
+  })
+
+  it.each([
+    ['abc', /punto de miles y coma decimal/i],
+    ['7.2', /punto de miles y coma decimal/i],
+    ['7.200,505', /punto de miles y coma decimal/i],
+    ['-1', /punto de miles y coma decimal/i],
+    ['10.000.000,01', /0 a 10.000.000/i],
+    ['', /Ingresá el importe/i]
+  ])('rechaza "%s" sin enviar ni cambiar el precio', (text, message) => {
+    const { input, submit, write, close } = renderForm(servicioConSena())
+    fireEvent.change(input, { target: { value: text } })
+    submit()
+
+    const error = screen.getByRole('alert')
+    expect(error).toHaveTextContent(message)
+    expect(document.activeElement).toBe(error)
+    expect(input).toHaveAttribute('aria-describedby', error.id)
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(input.value).toBe(text)
+    expect(screen.getByText('—')).toBeInTheDocument()
+    expect(write).not.toHaveBeenCalled()
+    expect(close).not.toHaveBeenCalled()
+  })
+})
 
 describe('ServiceFormModal — politica de sena', () => {
   it('al editar, los controles arrancan con la sena REAL del servicio', () => {
