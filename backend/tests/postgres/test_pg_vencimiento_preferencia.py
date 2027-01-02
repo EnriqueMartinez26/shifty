@@ -168,18 +168,17 @@ async def test_el_lote_principal_del_outbox_usa_el_indice_parcial(
 ) -> None:
     """El filtro ``event_type != 'payment.preference.expire'`` (B1-04) es un
     predicado extra sobre las filas de ``ix_outbox_pending``: el planner lo
-    sigue usando. Con ``enable_seqscan = off`` y el outbox sembrado, el plan
-    solo es otro si el WHERE ya no implica ``processed_at IS NULL`` o si falta
-    el indice.
+    sigue usando, y entrega las filas de la mas vieja a la mas nueva sin Sort.
+    Con ``enable_seqscan = off`` y el outbox sembrado, el plan cambia si el
+    WHERE ya no implica ``processed_at IS NULL``, si el lote se ordena por otra
+    cosa o si falta el indice.
 
     Issue #413 (2027-01-01): en CI fallaba a veces con un Sort sobre
-    ``ix_outbox_email_due``, que es parcial con el mismo predicado. La tabla
-    estaba vacia, pero TRUNCATE no borra ``pg_statistic``: si el autoanalyze
-    habia corrido durante OTRA prueba con mensajes pendientes, el planner
-    estimaba con esas filas y ordenar una o dos salia mas barato. Por eso se
-    siembra y se corre ANALYZE antes del EXPLAIN, despues de capturar la
-    consulta (el lote procesaria las filas): con esos datos el indice parcial
-    cuesta unas 9 veces menos que el otro (31 contra 287)."""
+    ``ix_outbox_email_due``, parcial con el mismo predicado. TRUNCATE no borra
+    ``pg_statistic``: si el autoanalyze habia corrido durante OTRA prueba con
+    mensajes pendientes, el planner esperaba una o dos filas y ordenarlas salia
+    mas barato. Por eso se siembra y se corre ANALYZE antes del EXPLAIN, despues
+    de capturar la consulta (el lote procesaria las filas)."""
     import modules.payments.jobs as jobs
 
     capturado: list[Any] = []
@@ -206,3 +205,7 @@ async def test_el_lote_principal_del_outbox_usa_el_indice_parcial(
             plan = (await db.execute(text(f"EXPLAIN {sql}"))).scalars().all()
             await db.rollback()
     assert any("ix_outbox_pending" in linea for linea in plan), plan
+    # Con filas sembradas el indice gana aunque haya que ordenar despues: el
+    # orden se exige aparte, en la consulta y en el plan.
+    assert "ORDER BY outbox_messages.created_at ASC" in str(sql)
+    assert not any("Sort" in linea for linea in plan), plan
